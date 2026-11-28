@@ -9,9 +9,9 @@ and [CLAUDE.md](CLAUDE.md). Background and the tested prototype: [reference/](re
 
 | Milestone | What | State |
 |---|---|---|
-| M0 | Scaffold, configs, synthetic test data, CI checks | done |
-| M1 | Data layer + `validate-data` | next |
-| M2 | Validation split + metric | |
+| M0 | Scaffold, configs, synthetic test data, architecture checks | done |
+| M1 | Data layer + `validate-data`, `notebooks/00_eda.ipynb` | done |
+| M2 | Validation split + metric | next |
 | M3 | Level 1 baseline → `submission_1.csv` | |
 | M4–M6 | Levels 2–4 | |
 

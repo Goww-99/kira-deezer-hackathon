@@ -10,6 +10,9 @@ data:
   train_sample: null           # cap on training playlists (null = all); sampled in DuckDB by hash(playlist_id)
   use_audio: true              # load audio embeddings if the folder exists
   min_playlist_tracks: 2       # training playlists with fewer known tracks are dropped
+  restrict_catalog: false      # true = keep only tracks appearing in the loaded train/test playlists (saves RAM)
+  duckdb_memory_limit: null    # e.g. "3GB"; null = DuckDB default (80% of RAM), spills to disk beyond it
+  duckdb_threads: null         # null = all cores
 
 validation:
   n_val: 20000                 # held-out training playlists (alternating Val-A / Val-B)

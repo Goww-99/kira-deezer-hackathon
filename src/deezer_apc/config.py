@@ -31,6 +31,9 @@ class DataSettings:
     train_sample: int | None = None
     use_audio: bool = True
     min_playlist_tracks: int = 2
+    restrict_catalog: bool = False
+    duckdb_memory_limit: str | None = None
+    duckdb_threads: int | None = None
 
 
 @dataclass(frozen=True)

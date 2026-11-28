@@ -2,6 +2,8 @@
 data:
   train_sample: 30000
   use_audio: false
+  restrict_catalog: true       # full catalogue embeddings would not fit comfortably in 8 GB
+  duckdb_memory_limit: 3GB
 validation:
   n_val: 1000
 candidates:

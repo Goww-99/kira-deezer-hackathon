@@ -1,0 +1,62 @@
+import numpy as np
+import pyarrow as pa
+import pytest
+
+from deezer_apc.data.embeddings import dequantise, from_arrow, from_codes, l2_normalise, scatter
+from tests.synthetic import quantise
+
+
+def test_dequantise_handover_example() -> None:
+    out = dequantise(np.array([[64, -127, 0]], np.int8), np.array([0.02], np.float32))
+    assert out.dtype == np.float32
+    np.testing.assert_allclose(out[0], [1.28, -2.54, 0.0], rtol=1e-6)
+
+
+def test_zero_vector_has_scale_zero_and_is_missing() -> None:
+    emb = from_codes(np.zeros((1, 4), np.int8), np.array([True]), np.array([0.0], np.float32))
+    assert not emb.has[0]
+    assert not emb.vectors.any()
+    assert emb.scale[0] == 0
+
+
+def test_quantise_dequantise_roundtrip_preserves_direction() -> None:
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(50, 32)).astype(np.float32)
+    codes, scale = quantise(x)
+    rebuilt = dequantise(codes, scale)
+    np.testing.assert_allclose(rebuilt, x, atol=scale.max() / 2 + 1e-6)  # rounding error <= scale / 2
+    cos = (l2_normalise(rebuilt)[0] * l2_normalise(x)[0]).sum(1)
+    assert cos.min() > 0.999
+
+
+def test_vectors_are_unit_norm_and_scale_is_kept() -> None:
+    emb = from_codes(np.array([[3, 4], [0, 0]], np.int8), np.array([True, True]), np.array([0.5, 0.0]))
+    np.testing.assert_allclose(np.linalg.norm(emb.vectors, axis=1), [1.0, 0.0], atol=1e-6)
+    assert emb.scale.tolist() == [0.5, 0.0]
+    assert emb.has.tolist() == [True, False]
+
+
+def test_from_arrow_handles_nulls_and_bad_lengths() -> None:
+    lists = pa.array([[127, 0], None, [0, -127], [1, 2, 3], []], type=pa.list_(pa.int8()))
+    scales = pa.array([0.1, None, 0.2, 0.3, 0.0], type=pa.float32())
+    emb = from_arrow(lists, scales)
+    assert emb.dim == 2
+    assert emb.has.tolist() == [True, False, True, False, False]
+    np.testing.assert_allclose(emb.vectors[0], [1.0, 0.0])
+    np.testing.assert_allclose(emb.vectors[2], [0.0, -1.0])
+    assert emb.scale[1] == 0 and emb.scale[3] == 0
+    assert emb.scale[0] == pytest.approx(0.1)
+
+
+def test_from_arrow_on_sliced_chunked_input() -> None:
+    full = pa.array([[1, 1], [2, 0], [0, 3]], type=pa.list_(pa.int8()))
+    chunked = pa.chunked_array([full.slice(1, 1), full.slice(2, 1)])
+    emb = from_arrow(chunked, pa.chunked_array([pa.array([1.0, 1.0], pa.float32())]))
+    np.testing.assert_allclose(emb.vectors, [[1.0, 0.0], [0.0, 1.0]])
+
+
+def test_scatter_places_rows() -> None:
+    emb = from_codes(np.array([[1, 0]], np.int8), np.array([True]), np.array([1.0]))
+    full = scatter(emb, np.array([2]), 4)
+    assert full.has.tolist() == [False, False, True, False]
+    assert full.vectors.shape == (4, 2)

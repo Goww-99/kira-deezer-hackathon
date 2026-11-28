@@ -1,4 +1,252 @@
-"""Load train / test / metadata via DuckDB, sampling train inside SQL by a deterministic hash of playlist_id.
+"""Load train, test, metadata and audio embeddings with DuckDB.
 
-Planned for M1 (HANDOVER §7). Not implemented yet.
+Design choices (HANDOVER §6 corrections 2, 3, 6):
+
+* Training playlists are **sampled inside DuckDB** (``ORDER BY md5(seed:playlist_id) LIMIT n``): exact size,
+  deterministic across machines, and the full training set never reaches Python memory.
+* ``song_id`` strings are mapped to catalogue indices **inside DuckDB** (unnest + join), and playlists come
+  back as flat arrays (CSR), not one Python list per playlist.
+* Artist / album codes come from ``artist_id`` / ``album_id``; embedding scales are kept.
+* The test scenario is detected from the raw title and the raw number of tracks (before dropping tracks that
+  are unknown to the metadata), exactly as the organisers cut the playlists.
 """
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import numpy as np
+import pyarrow as pa
+
+from deezer_apc.config import Settings
+from deezer_apc.data import cache, embeddings
+from deezer_apc.data.catalog import build_catalog
+from deezer_apc.data.dataset import Dataset, LoadStats
+from deezer_apc.data.schema import AUDIO, METADATA, TEST, TRAIN, dataset_files
+from deezer_apc.domain.scenarios import scenario_of
+from deezer_apc.domain.text import has_title, normalise_title
+from deezer_apc.domain.types import Playlists
+from deezer_apc.logging_utils import get_logger, timed
+
+log = get_logger(__name__)
+
+
+def load_dataset(settings: Settings, use_cache: bool = True) -> Dataset:
+    """Load the dataset for a profile, from ``<cache_dir>/dataset/`` when the cache is still valid.
+
+    The cache is invalidated automatically when the raw files or the relevant settings change.
+    """
+    fingerprint = dataset_fingerprint(settings)
+    folder = settings.cache_dir / cache.DATASET_DIR
+    if use_cache:
+        cached = cache.load_dataset(folder, fingerprint)
+        if cached is not None:
+            log.info("dataset loaded from cache %s", folder)
+            return cached
+    dataset = read_raw_dataset(settings)
+    cache.save_dataset(folder, dataset, fingerprint)
+    return dataset
+
+
+def dataset_fingerprint(settings: Settings) -> dict[str, Any]:
+    """What the cached dataset depends on: raw file names / sizes / mtimes and the data settings."""
+    raw = Path(settings.data.raw_dir)
+    files = []
+    for spec in (TRAIN, TEST, METADATA, AUDIO):
+        for path in dataset_files(raw, spec):
+            stat = path.stat()
+            files.append([path.relative_to(raw).as_posix(), stat.st_size, stat.st_mtime_ns])
+    d = settings.data
+    return {
+        "format": cache.FORMAT_VERSION,
+        "files": files,
+        "train_sample": d.train_sample,
+        "seed": settings.seed,
+        "use_audio": d.use_audio,
+        "restrict_catalog": d.restrict_catalog,
+        "min_playlist_tracks": d.min_playlist_tracks,
+    }
+
+
+def read_raw_dataset(settings: Settings) -> Dataset:
+    """Read and map all raw files (no cache)."""
+    raw = Path(settings.data.raw_dir)
+    con = _connect(settings)
+    try:
+        with timed(log, "select playlists"):
+            n_train_files = _create_playlist_table(con, "train_sel", dataset_files(raw, TRAIN), settings)
+            _create_playlist_table(con, "test_sel", dataset_files(raw, TEST), None)
+        with timed(log, "build catalogue"):
+            n_meta, n_dup = _create_catalog_table(con, dataset_files(raw, METADATA), settings)
+            catalog = build_catalog(
+                con.sql("SELECT song_id, artist_id, album_id, popularity_rank FROM catalog ORDER BY idx").df()
+            )
+            table = _to_arrow(con.sql("SELECT emb, emb_scale FROM catalog ORDER BY idx"))
+            collab = embeddings.from_arrow(table["emb"], table["emb_scale"])
+        with timed(log, "map playlists"):
+            train, train_occ, train_known = _read_playlists(con, "train_sel", test=False)
+            test, test_occ, test_known = _read_playlists(con, "test_sel", test=True)
+            keep = train.lengths >= settings.data.min_playlist_tracks
+            n_short = int((~keep).sum())
+            train = train.select(keep)
+        audio, n_audio, n_audio_matched = None, 0, 0
+        audio_files = dataset_files(raw, AUDIO)
+        if settings.data.use_audio and audio_files:
+            with timed(log, "audio embeddings"):
+                audio, n_audio, n_audio_matched = _read_audio(con, audio_files, catalog.n_items)
+    finally:
+        con.close()
+    stats = LoadStats(
+        n_metadata_rows=n_meta,
+        n_metadata_duplicates=n_dup,
+        n_catalog=catalog.n_items,
+        n_train_in_files=n_train_files,
+        n_train_selected=len(train) + n_short,
+        n_train_dropped_short=n_short,
+        train_track_occurrences=train_occ,
+        train_track_occurrences_known=train_known,
+        n_test_rows=len(test),
+        test_track_occurrences=test_occ,
+        test_track_occurrences_known=test_known,
+        n_audio_rows=n_audio,
+        n_audio_matched=n_audio_matched,
+    )
+    log.info(
+        "train %s | test %s | catalogue %s tracks | emb dim %d | audio %s",
+        f"{len(train):,}",
+        f"{len(test):,}",
+        f"{catalog.n_items:,}",
+        collab.dim,
+        "no" if audio is None else f"dim {audio.dim}",
+    )
+    return Dataset(catalog, train, test, collab, audio, stats)
+
+
+def _connect(settings: Settings) -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect()
+    if settings.data.duckdb_memory_limit:
+        con.execute(f"SET memory_limit = '{_quote(settings.data.duckdb_memory_limit)}'")
+    if settings.data.duckdb_threads:
+        con.execute(f"SET threads = {int(settings.data.duckdb_threads)}")
+    return con
+
+
+def _quote(text: str) -> str:
+    return text.replace("'", "''")
+
+
+def _source(files: list[Path]) -> str:
+    if not files:
+        raise FileNotFoundError("no parquet files found (run validate-data for details)")
+    return "read_parquet([" + ", ".join(f"'{_quote(p.as_posix())}'" for p in files) + "])"
+
+
+def _to_arrow(relation: duckdb.DuckDBPyRelation) -> pa.Table:
+    for method in ("to_arrow_table", "fetch_arrow_table", "arrow"):  # newest API first
+        if hasattr(relation, method):
+            result = getattr(relation, method)()
+            return result if isinstance(result, pa.Table) else result.read_all()
+    raise RuntimeError("this DuckDB version cannot export Arrow tables")  # pragma: no cover
+
+
+def _create_playlist_table(
+    con: duckdb.DuckDBPyConnection, name: str, files: list[Path], settings: Settings | None
+) -> int:
+    """Create table ``name(row, playlist_id, title, tracks)``; returns the number of rows in the files."""
+    src = _source(files)
+    n_in_files = con.sql(f"SELECT count(*) FROM {src} WHERE playlist_id IS NOT NULL").fetchall()[0][0]
+    sample = ""
+    if settings is not None and settings.data.train_sample:
+        seed = _quote(str(settings.seed))
+        sample = (
+            f"ORDER BY md5('{seed}:' || CAST(playlist_id AS VARCHAR)) LIMIT {int(settings.data.train_sample)}"
+        )
+    con.execute(
+        f"""CREATE TEMP TABLE {name} AS
+        SELECT row_number() OVER (ORDER BY playlist_id) - 1 AS row, playlist_id, title, tracks
+        FROM (SELECT CAST(playlist_id AS VARCHAR) AS playlist_id, CAST(title AS VARCHAR) AS title,
+                     CAST(tracks AS VARCHAR[]) AS tracks
+              FROM {src} WHERE playlist_id IS NOT NULL {sample})"""
+    )
+    return int(n_in_files)
+
+
+def _create_catalog_table(
+    con: duckdb.DuckDBPyConnection, files: list[Path], settings: Settings
+) -> tuple[int, int]:
+    """Create ``catalog(idx, song_id, ...)`` sorted by song_id; returns (metadata rows, duplicate ids)."""
+    src = _source(files)
+    n_rows, n_unique = con.sql(f"SELECT count(*), count(DISTINCT song_id) FROM {src}").fetchall()[0]
+    restrict = ""
+    if settings.data.restrict_catalog:
+        restrict = """WHERE song_id IN (SELECT unnest(tracks) FROM train_sel
+                                        UNION SELECT unnest(tracks) FROM test_sel)"""
+    con.execute(
+        f"""CREATE TEMP TABLE catalog AS
+        SELECT row_number() OVER (ORDER BY song_id) - 1 AS idx, * FROM (
+            SELECT CAST(song_id AS VARCHAR) AS song_id, CAST(artist_id AS VARCHAR) AS artist_id,
+                   CAST(album_id AS VARCHAR) AS album_id, CAST(popularity_rank AS BIGINT) AS popularity_rank,
+                   collaborative_embedding AS emb, CAST(collaborative_embedding_scale AS FLOAT) AS emb_scale
+            FROM {src} WHERE song_id IS NOT NULL
+            QUALIFY row_number() OVER (PARTITION BY song_id ORDER BY popularity_rank DESC NULLS LAST) = 1
+        ) {restrict}"""
+    )
+    if n_rows != n_unique:
+        log.warning("metadata has %d duplicate song_id rows (first kept)", n_rows - n_unique)
+    return int(n_rows), int(n_rows - n_unique)
+
+
+def _read_playlists(con: duckdb.DuckDBPyConnection, name: str, test: bool) -> tuple[Playlists, int, int]:
+    """Read playlist rows and mapped tracks; returns (playlists, raw occurrences, known occurrences)."""
+    meta = con.sql(
+        f"SELECT playlist_id, title, coalesce(len(tracks), 0) AS n_raw FROM {name} ORDER BY row"
+    ).df()
+    unnested = f"""SELECT row, unnest(tracks) AS song_id, generate_subscripts(tracks, 1) AS pos
+                   FROM {name} WHERE tracks IS NOT NULL"""
+    mapped = f"SELECT s.row, s.pos, c.idx AS item FROM ({unnested}) s JOIN catalog c USING (song_id)"
+    known = con.sql(f"SELECT count(*) FROM ({mapped})").fetchall()[0][0]
+    arrays = con.sql(
+        f"""SELECT row, item FROM ({mapped})
+            QUALIFY row_number() OVER (PARTITION BY row, item ORDER BY pos) = 1
+            ORDER BY row, pos"""
+    ).fetchnumpy()
+    n = len(meta)
+    rows = np.asarray(arrays["row"], np.int64)
+    offsets = np.zeros(n + 1, np.int64)
+    np.cumsum(np.bincount(rows, minlength=n), out=offsets[1:])
+    titles_raw = meta["title"].astype(object).where(meta["title"].notna(), None).to_numpy()
+    flags = np.array([has_title(t) for t in titles_raw], bool)
+    n_raw = meta["n_raw"].to_numpy(np.int32)
+    playlists = Playlists(
+        ids=meta["playlist_id"].astype(object).to_numpy(),
+        titles_raw=titles_raw,
+        titles=np.array([normalise_title(t) for t in titles_raw], dtype=object),
+        has_title=flags,
+        offsets=offsets,
+        items=np.asarray(arrays["item"], np.int32),
+        n_raw_tracks=n_raw,
+        scenarios=np.array([scenario_of(f, int(k)) for f, k in zip(flags, n_raw, strict=True)], dtype=object)
+        if test
+        else None,
+    )
+    return playlists, int(n_raw.sum()), int(known)
+
+
+def _read_audio(
+    con: duckdb.DuckDBPyConnection, files: list[Path], n_items: int
+) -> tuple[embeddings.Embeddings, int, int]:
+    src = _source(files)
+    n_rows = con.sql(f"SELECT count(*) FROM {src}").fetchall()[0][0]
+    table = _to_arrow(
+        con.sql(
+            f"""SELECT c.idx, a.audio_embedding AS e, CAST(a.audio_embedding_scale AS FLOAT) AS s
+                FROM {src} a JOIN catalog c ON CAST(a.song_id AS VARCHAR) = c.song_id
+                QUALIFY row_number() OVER (PARTITION BY c.idx) = 1
+                ORDER BY c.idx"""
+        )
+    )
+    index = table["idx"].to_numpy().astype(np.int64)
+    emb = embeddings.from_arrow(table["e"], table["s"])
+    return embeddings.scatter(emb, index, n_items), int(n_rows), len(index)
