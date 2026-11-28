@@ -15,6 +15,7 @@ data:
   duckdb_threads: null         # null = all cores
   audio_dim: 128               # real audio embeddings are 1024-d: PCA-projected to this dim; null = keep all
   audio_fit_rows: 200000       # tracks sampled to fit the audio projection
+  audio_center: false          # true = subtract the mean before projecting (audio-study fix; re-reads audio)
   audio_batch_rows: 50000      # audio rows streamed per batch (bounded memory)
 
 validation:
@@ -43,6 +44,9 @@ candidates:
   emb_recency_min: 0.5         # embedding kNN: weight of the first seed (last seed = 1) when order matters
   rp3_alpha: 1.0               # RP3beta: seed -> playlist step damped by pop(seed) ** alpha
   rp3_beta: 0.5                # RP3beta: arrival score divided by pop(track) ** beta
+  svd_top: 200000              # PureSVD: most popular tracks factorised
+  svd_factors: 128             # PureSVD: latent factors
+  svd_iter: 4                  # PureSVD: randomized-SVD power iterations
 
 level1:                        # baseline: z-scores of each generator, weighted sum per scenario
   generators: [pop, title, cooc]
@@ -83,6 +87,7 @@ plus:                          # level 5 ("level 3+"): run --level 5
   pair_max_rows: 50000         # pair features: at most this many neighbour playlists per query
   use_catboost: false          # CatBoost on millions of rows is slow on CPU
   sasrec_features: false       # add SASRec scores (s_sasrec, c_sasrec) to the saved level-5 frames
+  tag: ""                      # saves to level5<tag>/ (e.g. _final) so variants do not overwrite each other
 
 ranking:                       # level 3: trained on Val-A, early-stopped on a slice of Val-A, measured on Val-B
   max_neg: 150                 # random negatives per playlist for ranker training (all positives kept)
@@ -100,6 +105,11 @@ ranking:                       # level 3: trained on Val-A, early-stopped on a s
   catboost_iterations: 1500
   catboost_depth: 8
   catboost_learning_rate: 0.06
+  catboost_loss: YetiRank      # recall-oriented alternatives: QuerySoftMax, PairLogit
+  catboost_metric: "NDCG:top=50"   # early-stopping metric; recall-oriented: "RecallAt:top=50"
+  catboost_bag: 1              # CatBoost models (seeds) averaged into p_cat
+  zoo: []                      # extra ranker variants (ranking.* overrides), e.g. [{catboost_loss: QuerySoftMax}]
+  fixed_choice: {}             # per-scenario choice pinned for some scenarios, e.g. {title_only: blend}
   importance_top: 25           # features listed in the importance report
   lgbm_bag: 1                  # LightGBM models with different seeds, averaged
   per_scenario: false          # pick the best model per scenario on held-out Val-A playlists
@@ -123,7 +133,16 @@ sequence:
   infer_batch: 512             # playlists encoded per forward pass at inference
   score_chunk_rows: 1000000    # candidate rows scored at once (bounds memory)
 
+study:                         # python -m deezer_apc audio-study (reads audio only; no pipeline change)
+  audio_rows: 100000           # tracks sampled among the candidates.emb_top most played training tracks
+  queries: 1000                # of which this many are kNN queries
+  dims: [128, 256, 512]        # projection sizes compared with the full 1024-d vectors
+  k: 50                        # neighbours compared (overlap@k)
+  artist_k: 10                 # same-artist rate among the first artist_k neighbours
+  query_chunk: 250             # queries scored at once (memory: chunk x audio_rows floats)
+
 output:
+  champion_margin: 0.001       # a run is a NEW BEST only if it beats the previous best Val-B by this
   dir: outputs
   submissions_dir: outputs/submissions
   experiments_csv: outputs/experiments.csv

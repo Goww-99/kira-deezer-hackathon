@@ -17,7 +17,7 @@ log = get_logger(__name__)
 def train_catboost(
     train: pd.DataFrame, stop: pd.DataFrame, features: list[str], settings: RankingSettings, seed: int
 ):
-    """Fit a ``CatBoostRanker`` (YetiRank, NDCG@50), early-stopped on ``stop``; ``None`` if unavailable."""
+    """Fit a ``CatBoostRanker`` (``catboost_loss``), stopped on ``catboost_metric``; None if missing."""
     try:
         from catboost import CatBoostRanker, Pool
     except ImportError:
@@ -25,8 +25,8 @@ def train_catboost(
         return None
     start = time.perf_counter()
     model = CatBoostRanker(
-        loss_function="YetiRank",
-        eval_metric="NDCG:top=50",
+        loss_function=settings.catboost_loss,
+        eval_metric=settings.catboost_metric,
         iterations=settings.catboost_iterations,
         depth=settings.catboost_depth,
         learning_rate=settings.catboost_learning_rate,

@@ -77,3 +77,24 @@ def test_non_contiguous_lists_use_the_gather_path() -> None:
     emb = from_arrow(lists, pa.array([1.0, 1.0, 1.0], pa.float32()))
     assert emb.has.tolist() == [True, False, True]
     np.testing.assert_allclose(emb.vectors(), [[1, 0], [0, 0], [0, 1]])
+
+
+def test_centred_projection_keeps_more_int8_levels() -> None:
+    from deezer_apc.data.embeddings import fit_projection, from_codes, project, quantise
+
+    rng = np.random.default_rng(0)
+    shared = rng.normal(size=32)
+    raw = 4 * shared / np.linalg.norm(shared) + rng.normal(size=(400, 32)) / np.sqrt(32)
+    codes, scale = quantise(raw.astype(np.float32))
+    emb = from_codes(codes, np.ones(400, bool), scale)
+    unit = emb.vectors()
+    mean = unit.mean(axis=0)
+    plain = project(emb, fit_projection(unit, 8))
+    centred = project(emb, fit_projection(unit - mean, 8), mean)
+    assert np.array_equal(centred.scale, emb.scale)  # original scale kept
+
+    def levels(e):
+        c = e.codes.astype(np.float32)
+        return float(np.median(np.abs(c - c.mean(axis=0)).max(axis=1)))
+
+    assert levels(centred) > 3 * levels(plain)

@@ -32,7 +32,7 @@ from deezer_apc.config import CandidateSettings, ConfigError, Settings, with_ove
 from deezer_apc.data import cache
 from deezer_apc.data.loader import load_dataset
 from deezer_apc.domain.types import PART, ValidationSplit
-from deezer_apc.evaluation.metrics import ScoreReport
+from deezer_apc.evaluation.metrics import ScoreReport, recall_at_k
 from deezer_apc.evaluation.reports import compare_reports, log_experiment
 from deezer_apc.logging_utils import get_logger, timed
 from deezer_apc.pipelines.blend_level import LevelSpec, resources_of, score_validation
@@ -64,6 +64,7 @@ GENERATOR_SETTINGS: dict[str, tuple[str, ...]] = {
     "audio": ("emb_top", "emb_recency_min"),
     "artist": ("artist_top",),
     "rp3": ("rp3_alpha", "rp3_beta", "knn_max_rows"),
+    "svd": ("svd_top", "svd_factors", "svd_iter"),
 }
 """Candidate settings each generator depends on (unknown generators depend on all of them)."""
 
@@ -77,6 +78,7 @@ class TuningResult:
 
 
 RANKER_LEVELS = (3, 5)
+RECALL_KS = (50, 100, 200)
 RANKER_SECTIONS = ("ranking.",)
 SEQUENCE_LEVEL = 4
 SEQUENCE_SECTIONS = ("sequence.", "ranking.")
@@ -232,6 +234,8 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
     )
     from deezer_apc.ranking.sampling import sample_training_rows
 
+    # tune variants stay comparable and fast: no zoo, one CatBoost model (the final run adds them)
+    settings = replace(settings, ranking=replace(settings.ranking, zoo=[], catboost_bag=1))
     dataset = load_dataset(settings)
     frozen = get_split(settings, dataset)
     split = frozen.split
@@ -266,6 +270,8 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
     cats: dict[tuple, object] = {}
     reports: dict[str, ScoreReport] = {}
     winners: dict[str, str] = {}
+    recall_tables: dict = {}
+    val_b = split.select(split.parts == "B")
     for label, overrides in variants(settings, level):
         variant = with_overrides(settings, overrides)
         if level == 5:
@@ -281,15 +287,24 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
             r.catboost_iterations,
             r.catboost_depth,
             r.catboost_learning_rate,
+            r.catboost_loss,
+            r.catboost_metric,
             r.early_stopping_rounds,
         )
         with timed(log, f"tune level {level}: {label}"):
             models = rc.train_models(variant, train, stop, features, cat=cats.get(cat_key))
             cats[cat_key] = models.cat
-            by_label, _ = rc.assess(variant, frame, split, holdout, models, features, fallback)
+            by_label, _, b_rows = rc.assess_rows(variant, frame, split, holdout, models, features, fallback)
         best = max(by_label, key=lambda k: by_label[k].score)
         reports[label] = by_label[best]
-        winners[label] = f"{best}  (" + ", ".join(f"{k} {v.score:.4f}" for k, v in by_label.items()) + ")"
+        chosen = by_label[best]
+        winners[label] = (
+            f"{best}  [NDCG {chosen.ndcg:.4f}, Recall {chosen.recall:.4f}]  ("
+            + ", ".join(f"{k} {v.score:.4f}" for k, v in by_label.items())
+            + ")"
+        )
+        recall_tables[label] = recall_at_k(b_rows, rc.column_of(best), val_b, RECALL_KS)
+        del b_rows
         log_experiment(
             settings.output.experiments_csv,
             level=level,
@@ -303,10 +318,16 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
     ranked = dict(sorted(reports.items(), key=lambda kv: -kv[1].score))
     top = next(iter(ranked))
     lines = "\n".join(f"  {k}: {winners[k]}" for k in ranked)
+    recall_lines = "\n".join(
+        f"  {k}: " + "  ".join(f"{c} {v:.4f}" for c, v in recall_tables[k].loc["overall"].items())
+        for k in ranked
+    )
     text = (
         f"Tuning level {level} rankers on Val-B ({len(ranked)} variants, full Val-B), best first "
         f"(each row = best of blend / LightGBM / CatBoost / average):\n{compare_reports(ranked)}\n\n"
         f"model behind each row:\n{lines}\n\n"
+        f"Recall@k on Val-B (ranks 51..k = near misses; pool = ceiling):\n{recall_lines}\n\n"
+        f"Recall@k per scenario, best variant ({top}):\n{recall_tables[top].round(4).to_string()}\n\n"
         f"best: {top}. To keep it, put it in your preset YAML, then `run --level {level}` "
         + ("(reuses the saved features: minutes)." if level == 5 else "(~3 min).")
     )

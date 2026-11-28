@@ -297,7 +297,11 @@ Report the table and the "model behind each row" list. To keep the winner(s): se
 `--set ranking....`) and re-run the level (`run --level 3` ~3 min; `run --level 5` reuses the saved features).
 No submission is written by `tune`.
 
-### Level 5 + SASRec features — NEXT RUN on the M4 Pro (tune 4: epochs=10 won, +0.0029)
+### Level 5 + SASRec features — DONE 23:44: Val-B **0.1951** (+0.0014), new reference
+
+Result: NDCG 0.2222, Recall 0.1739; every seeded scenario up, title_only down (CatBoost picked instead of the
+blend; now pinned with `ranking.fixed_choice: {title_only: blend}`). `submission_5_20261128-234419.csv` is
+the new reference file (agreed margin is now 0.001, see the VERDICT rule below).
 
 The preset now has `sequence.epochs: 10` and `plus.sasrec_features: true`, so no `--set` is needed:
 
@@ -318,6 +322,66 @@ caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml
   `c_sasrec` appear in the feature importance.
 - **Keep it** (upload `submission_5`) only if it beats 0.1937 by more than about +0.002. Otherwise
   `submission_level5.csv` stays the best file; no rerun needed.
+
+### Recall focus — tune 5 (recall grid) + audio study (after level 5 + SASRec)
+
+Leaderboard (level 5): NDCG 0.234, Recall 0.166. Current best on Val-B: 0.1951 (level 5 + SASRec; the saved
+SASRec model is reused, no retraining). The score is their harmonic mean, so at these values a Recall
+point is worth about 2× an NDCG point. Two runs, one after the other:
+
+```bash
+caffeinate -i python -m deezer_apc tune --level 5 --config configs/mac_m4pro.yaml   # ~50–60 min
+caffeinate -i python -m deezer_apc audio-study --config configs/mac_m4pro.yaml      # ~10–20 min, reads audio only
+```
+
+**Tune 5 (recall grid):** 6 variants on the saved frames (no rebuild): current settings, LightGBM
+`lgbm_truncation_level` 100 / 200, CatBoost loss `QuerySoftMax` / `PairLogit`, CatBoost early stopping on
+`RecallAt:top=50`. Report:
+1. The Val-B table, plus the "model behind each row" lines, which now show `[NDCG …, Recall …]`.
+2. **`Recall@k on Val-B`**: R@50 / R@100 / R@200 / pool per variant. Hits at ranks 51–200 are near misses a better
+   ranking could pull up; `pool` is the ceiling of the current candidates.
+3. **`Recall@k per scenario`** table of the best variant.
+
+**Audio study:** compares the audio vectors the pipeline uses (1024 → 128 uncentred projection, re-quantised to
+int8) with the full vectors as shipped, at 128 / 256 / 512 dims. Report the whole printed table (`overlap@50`,
+`same artist@10`, `int8 levels`, `variance kept`) and the median cosine line. Nothing in the pipeline changes.
+
+### FINAL RUN on the M4 Pro (overnight, after the recall tune 5 and the audio study)
+
+One rebuild that combines everything that worked, in its own folder (`plus.tag=_final`), so the current level-5
+frames and submissions stay untouched. It ends with a **VERDICT** line: `NEW BEST … -> submit <file>` only if it
+beats the best earlier level-5/6 Val-B in `outputs/experiments.csv` by more than 0.001, otherwise
+`NOT better -> keep …`. Never upload a run whose verdict is NOT better.
+
+**Fill in the command from the earlier reports (rules):**
+
+| Part | Rule | If the rule fails |
+|---|---|---|
+| `ranking.zoo` | the **2 best tune-5 variants by Recall** (from the `[NDCG …, Recall …]` lines) whose overall score is ≥ current settings − 0.0005, written as overrides, e.g. `{catboost_loss: QuerySoftMax}` | fewer entries (0–1) |
+| `data.audio_center=true` | audio study: `centred PCA -> int8 (fix)` beats `pipeline now` by ≥ 0.03 overlap@50 at dim 128 | leave out |
+| `data.audio_dim=256` | with the fix on: `centred … 256` beats `centred … 128` by ≥ 0.03 overlap@50 | keep 128 |
+| `candidates.n_cand=250` | tune 5 `Recall@k` of the best variant: R@200 ≥ 0.8 × pool (ranking already finds most of the pool, so the pool limits) | keep 200 |
+| `plus.sasrec_features` | on in the preset (level 5 + SASRec: +0.0014, `s_sasrec` = #3 feature) | |
+
+```bash
+git pull
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml \
+  --set plus.tag=_final \
+  --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd]" \
+  --set plus.ranker_playlists=45000 \
+  --set ranking.lgbm_bag=3 --set ranking.catboost_bag=2 \
+  --set "ranking.zoo=[{<best recall variant>}, {<second>}]" \
+  [--set data.audio_center=true] [--set data.audio_dim=256] [--set candidates.n_cand=250]
+```
+
+- **Time:** about 3.5–4.5 h. With `audio_center`, the dataset is re-read once (~15–25 min). New 45k ranker
+  split and all candidates (~2 h, PureSVD included), SASRec retrained for the new split (~35 min), rankers
+  (~1–1.5 h: LightGBM × 3, CatBoost × 2, zoo). Peak RAM expected 10–14 GB.
+- **Check:** `ranker split …: 45,000 playlists`; an `svd` column in the candidate recall table; the Val-B table now
+  also has `zoo0`, `zoo1`, `all models`; the `model zoo:` lines; the **VERDICT** line.
+- **Report** as `run_reports/2026-11-29_final_mac_m4pro.md`: the full command used, the Val-B table, NDCG / Recall
+  of the chosen model, per-scenario choice, the verdict line, time and peak RSS.
+- If memory gets tight (swap growing): stop, add `--set plus.chunk_playlists=2500`, restart (splits are saved).
 
 ### Level 6 — not needed on the M4 Pro any more
 

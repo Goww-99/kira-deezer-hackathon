@@ -149,9 +149,16 @@ def fit_projection(sample: np.ndarray, dim: int) -> np.ndarray:
     return vt[:dim].T.astype(np.float32)
 
 
-def project(emb: Embeddings, projection: np.ndarray) -> Embeddings:
-    """Project normalised vectors with ``projection`` and re-quantise to int8 (original scale kept)."""
-    codes, _ = quantise(emb.vectors() @ projection)
+def project(emb: Embeddings, projection: np.ndarray, mean: np.ndarray | None = None) -> Embeddings:
+    """Project normalised vectors (minus ``mean`` if given) with ``projection``; re-quantise to int8.
+
+    With ``mean`` (``data.audio_center``) the shared dominant direction is removed *before* the int8 step, so
+    the informative part keeps far more quantisation levels (see ``audio-study``). The original scale is kept.
+    """
+    vectors = emb.vectors()
+    if mean is not None:
+        vectors = vectors - np.asarray(mean, np.float32)
+    codes, _ = quantise(vectors @ projection)
     projected = from_codes(codes, emb.has.copy(), np.where(emb.has, 1.0, 0.0).astype(np.float32))
     return Embeddings(projected.codes, projected.factor, projected.has, np.where(projected.has, emb.scale, 0))
 

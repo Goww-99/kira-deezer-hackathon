@@ -50,7 +50,13 @@ from deezer_apc.data.dataset import Dataset
 from deezer_apc.data.loader import load_dataset
 from deezer_apc.domain.types import PART, PLAYLIST_ID, Playlists, ValidationSplit, concat_playlists
 from deezer_apc.evaluation.metrics import ScoreReport
-from deezer_apc.evaluation.reports import compare_reports, format_report, log_experiment
+from deezer_apc.evaluation.reports import (
+    champion_verdict,
+    compare_reports,
+    format_report,
+    log_experiment,
+    previous_best,
+)
 from deezer_apc.features.pair_features import add_pair_features
 from deezer_apc.features.ranker_features import add_features, feature_columns
 from deezer_apc.logging_utils import get_logger, timed
@@ -143,6 +149,7 @@ def run_level5(settings: Settings) -> Level5Result:
     reports, choice = rc.assess(settings, art.val_frame, frozen.split, holdout, models, features, fallback)
     importance = lgbm.importance(models.lgbm[0], features, settings.ranking.importance_top)
     chosen = max(reports, key=lambda k: reports[k].score)
+    previous = previous_best(settings.output.experiments_csv, settings.profile, frozen.split_id, (LEVEL, 6))
     log_experiment(
         settings.output.experiments_csv,
         level=LEVEL,
@@ -153,18 +160,23 @@ def run_level5(settings: Settings) -> Level5Result:
         notes=f"chosen={chosen}; ranker_rows={len(art.train_rows)}; "
         + "; ".join(f"{k}={v.score:.4f}" for k, v in reports.items() if k != chosen),
     )
-    cache.save_text(lgbm.model_text(models.lgbm[0]), settings.cache_dir / f"level{LEVEL}" / "lgbm.txt")
+    cache.save_text(lgbm.model_text(models.lgbm[0]), level5_dir(settings) / "lgbm.txt")
     recall = pd.DataFrame(art.meta["recall"])
     n_train = len(art.train_rows)
     del art.val_frame, art.train_rows
     gc.collect()
     with timed(log, "test: prediction + submission"):
-        test_frame = cache.load_frame(settings.cache_dir / f"level{LEVEL}" / "test_frame.parquet")
+        test_frame = cache.load_frame(level5_dir(settings) / "test_frame.parquet")
         if sasrec is not None:
             sasrec.add(test_frame, dataset.test)
         rc.score(test_frame, models, features)
         column = rc.apply_choice(test_frame, chosen, choice)
         check = write_ranked(settings, test_frame, column, dataset, art.pop_full, LEVEL)
+    verdict = champion_verdict(
+        reports[chosen].score, previous, settings.output.champion_margin, str(check.path)
+    )
+    log.info("%s", verdict)
+    zoo = [f"  zoo{i}: {desc}" for i, (desc, _) in enumerate(models.zoo)]
     text = "\n\n".join(
         [
             format_split_table(frozen),
@@ -176,9 +188,16 @@ def run_level5(settings: Settings) -> Level5Result:
             "LightGBM feature importance (share of gain):\n" + importance.round(4).to_string(),
             f"submission: {check.path} | {check.rows:,} rows | {check.evaluated_playlists:,} evaluated + "
             f"{check.control_playlists:,} control playlists",
+            *(["model zoo:\n" + "\n".join(zoo)] if zoo else []),
+            verdict,
         ]
     )
     return Level5Result(reports, chosen, importance, recall, check, frozen.split_id, text)
+
+
+def level5_dir(settings: Settings):
+    """``<cache_dir>/<profile>/level5<plus.tag>``: separate folders for level-5 variants (e.g. ``_planb``)."""
+    return settings.cache_dir / f"level{LEVEL}{settings.plus.tag}"
 
 
 def val_a_halves(split: ValidationSplit, seed: int) -> tuple[set, set]:
@@ -204,7 +223,7 @@ class SASRecPlus:
         train = dataset.train.select(~pd.Index(dataset.train.ids).isin(ids))
         ranker_id = hashlib.md5("\n".join(ranker_split.queries.ids).encode("utf-8")).hexdigest()[:10]
         meta = {"split_id": frozen.split_id, "ranker": ranker_id, "train": "minus val + ranker split"}
-        folder = settings.cache_dir / f"level{LEVEL}"
+        folder = level5_dir(settings)
         self.settings = settings
         self.model = fit_or_load(settings, dataset, train, folder, "sasrec_plus", meta)
 
@@ -227,9 +246,12 @@ class SASRecPlus:
 
 
 def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) -> ValidationSplit:
-    """The extra ranker-training split (built once, reused while data, sizes and validation split match)."""
+    """The extra ranker-training split (built once, reused while data, sizes and validation split match).
+
+    Saved per ``plus.tag`` (``ranker_split<tag>/``), so variants with other sizes / seeds do not clash.
+    """
     p = settings.plus
-    folder = settings.cache_dir / RANKER_SPLIT_DIR
+    folder = settings.cache_dir / f"{RANKER_SPLIT_DIR}{p.tag}"
     expected = {
         "n": p.ranker_playlists,
         "seed": p.ranker_seed,
@@ -251,12 +273,16 @@ def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) 
 def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit) -> dict:
     """What the saved feature frames depend on (ranker settings other than ``max_neg`` are excluded)."""
     s = settings.to_dict()
-    plus = {k: v for k, v in s["plus"].items() if k not in ("use_catboost", "sasrec_features")}
+    plus = {k: v for k, v in s["plus"].items() if k not in ("use_catboost", "tag", "sasrec_features")}
     return {
         "format": ARTIFACTS_FORMAT,
         "split_id": frozen.split_id,
         "ranker_ids": hashlib.md5("\n".join(ranker_split.queries.ids).encode("utf-8")).hexdigest()[:10],
-        "candidates": s["candidates"],
+        "candidates": {
+            k: v
+            for k, v in s["candidates"].items()
+            if not (k.startswith("svd_") and "svd" not in settings.plus.generators)
+        },
         "plus": plus,
         "start_weights": s["level2"]["weights"],
         "tuning": {k: s["tuning"][k] for k in ("grid", "rounds", "max_playlists")},
@@ -266,18 +292,23 @@ def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split:
 
 
 def load_artifacts(
-    settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit
+    settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit, strict: bool = True
 ) -> Artifacts | None:
-    """Saved feature frames if their fingerprint matches the current settings, else ``None``."""
-    folder = settings.cache_dir / f"level{LEVEL}"
+    """Saved feature frames if their fingerprint matches the current settings, else ``None``.
+
+    ``strict=False`` (ensemble) only requires the same validation and ranker splits: the frames may have been
+    built with other candidate settings (e.g. a ``plus.tag`` variant run with ``--set`` overrides).
+    """
+    folder = level5_dir(settings)
     path = folder / "artifacts.json"
     if not path.exists():
         return None
     meta = cache.load_json(path)
-    if meta.get("fingerprint") != json.loads(
-        json.dumps(artifacts_fingerprint(settings, frozen, ranker_split))
-    ):
-        log.info("level 5: saved feature frames do not match the current settings: rebuilding")
+    wanted = json.loads(json.dumps(artifacts_fingerprint(settings, frozen, ranker_split)))
+    saved = meta.get("fingerprint", {})
+    keys = wanted if strict else ("format", "split_id", "ranker_ids")
+    if any(saved.get(k) != wanted[k] for k in keys):
+        log.info("level 5: saved feature frames in %s do not match the current settings", folder)
         return None
     pops = cache.load_arrays(folder / "pop.npz")
     return Artifacts(
@@ -293,7 +324,7 @@ def build_artifacts(
     settings: Settings, dataset: Dataset, frozen: FrozenSplit, ranker_split: ValidationSplit
 ) -> None:
     """Build and save the validation frame, the sampled ranker rows and the test frame."""
-    folder = settings.cache_dir / f"level{LEVEL}"
+    folder = level5_dir(settings)
     (folder / "artifacts.json").unlink(missing_ok=True)
     with timed(log, "fit generators (training minus validation and ranker split)"):
         ctx = Context(

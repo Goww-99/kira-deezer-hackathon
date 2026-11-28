@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from deezer_apc.candidates.context import Context
 from deezer_apc.candidates.rp3beta import RP3BetaGenerator
@@ -101,3 +102,99 @@ def test_val_a_halves_are_disjoint_and_cover_val_a() -> None:
     assert tune | choice == a_ids and not tune & choice
     assert abs(len(tune) - len(choice)) <= 1
     assert val_a_halves(split, seed=3) == (tune, choice)  # deterministic
+
+
+@pytest.mark.parametrize(
+    ("loss", "metric"), [("QuerySoftMax", "RecallAt:top=50"), ("PairLogit", "NDCG:top=50")]
+)
+def test_catboost_recall_oriented_settings(loss: str, metric: str) -> None:
+    pytest.importorskip("catboost")
+    from deezer_apc.config import RankingSettings
+    from deezer_apc.ranking.catboost_ranker import predict, train_catboost
+
+    rng = np.random.default_rng(0)
+    n = 40 * 30
+    frame = pd.DataFrame({"playlist_id": np.repeat([f"p{i}" for i in range(40)], 30), "x": rng.random(n)})
+    frame["label"] = (frame["x"] + 0.3 * rng.random(n) > 0.9).astype(int)
+    settings = RankingSettings(
+        catboost_iterations=20, catboost_depth=3, catboost_loss=loss, catboost_metric=metric
+    )
+    model = train_catboost(frame.iloc[:900], frame.iloc[900:], ["x"], settings, seed=1)
+    assert len(predict(model, frame, ["x"])) == n
+
+
+def test_puresvd_generator() -> None:
+    from deezer_apc.candidates.svd import PureSVDGenerator
+
+    ctx = Context(make_playlists(TRAIN), N)
+    gen = PureSVDGenerator(ctx, CandidateSettings(svd_top=N, svd_factors=2, svd_iter=5))
+    scores = gen.score(_q([0, 1]))
+    assert (np.diff(scores.indices) > 0).all()
+    values = scores.gather(np.arange(N))
+    assert values[2] > values[6]  # same genre above the other genre
+    assert gen.score(_q([])) is None
+
+
+def test_model_zoo_and_catboost_bag() -> None:
+    pytest.importorskip("catboost")
+    from deezer_apc.config import RankingSettings, Settings
+    from deezer_apc.pipelines import ranker_common as rc
+
+    rng = np.random.default_rng(0)
+    n = 60 * 30
+    frame = pd.DataFrame({"playlist_id": np.repeat([f"p{i}" for i in range(60)], 30), "x": rng.random(n)})
+    frame["label"] = (frame["x"] + 0.3 * rng.random(n) > 0.9).astype(int)
+    ranking = RankingSettings(
+        use_catboost=True,
+        catboost_iterations=15,
+        catboost_depth=3,
+        lgbm_n_estimators=15,
+        catboost_bag=2,
+        zoo=[{"catboost_loss": "QuerySoftMax"}, {"lgbm_num_leaves": 7}, {"max_neg": 10}],
+    )
+    models = rc.train_models(Settings(ranking=ranking), frame.iloc[:1200], frame.iloc[1200:], ["x"])
+    assert len(models.cat_more) == 1 and len(models.zoo) == 3
+    assert models.zoo[0][1].lgbm == [] and models.zoo[1][1].cat is None  # only the changed kind is trained
+    rc.score(frame, models, ["x"])
+    assert {"p_lgbm", "p_cat", "p_avg", "p_zoo0", "p_zoo1", "p_zoo2", "p_all"} <= set(frame.columns)
+    assert [rc.column_of(k) for k in ("zoo2", "all models", "CatBoost")] == ["p_zoo2", "p_all", "p_cat"]
+    with pytest.raises(KeyError):
+        rc.column_of("zoo")
+
+
+def test_previous_best_and_verdict(tmp_path) -> None:
+    from deezer_apc.evaluation.reports import champion_verdict, previous_best
+
+    path = tmp_path / "exp.csv"
+    assert previous_best(path, "mac", "s1", (5, 6)) is None
+    pd.DataFrame(
+        {
+            "timestamp": ["t1", "t2", "t3", "t4"],
+            "level": [5, 5, 5, 3],
+            "experiment": ["5_plus", "tune5:x", "5_plus", "3_ranker"],
+            "profile": ["mac", "mac", "other", "mac"],
+            "split_id": ["s1"] * 4,
+            "score": [0.19, 0.25, 0.30, 0.40],
+        }
+    ).to_csv(path, index=False)
+    best = previous_best(path, "mac", "s1", (5, 6))
+    assert (
+        best["score"] == pytest.approx(0.19) and best["timestamp"] == "t1"
+    )  # tune / other profile / level ignored
+    assert "NEW BEST" in champion_verdict(0.195, best, 0.001, "f.csv")
+    assert "NOT better" in champion_verdict(0.1905, best, 0.001, "f.csv")
+    assert "first run" in champion_verdict(0.1, None, 0.001, "f.csv")
+
+
+def test_fixed_choice_pins_a_scenario() -> None:
+    from deezer_apc.evaluation.metrics import summarise
+    from deezer_apc.pipelines.ranker_common import scenario_choice
+
+    scen = np.array(["title_only", "title_only", "first5", "first5"])
+    reports = {
+        "blend": summarise(np.array([0.1, 0.1, 0.1, 0.1]), np.array([0.1, 0.1, 0.1, 0.1]), scen),
+        "CatBoost": summarise(np.array([0.2, 0.2, 0.3, 0.3]), np.array([0.2, 0.2, 0.3, 0.3]), scen),
+    }
+    assert scenario_choice(reports)["title_only"] == "CatBoost"
+    pinned = scenario_choice(reports, {"title_only": "blend", "first5": "missing label"})
+    assert pinned["title_only"] == "blend" and pinned["first5"] == "CatBoost"

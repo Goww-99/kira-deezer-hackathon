@@ -16,6 +16,7 @@ from deezer_apc.candidates.embedding_knn import EmbeddingKNNGenerator
 from deezer_apc.candidates.knn import ItemKNNGenerator, UserKNNGenerator
 from deezer_apc.candidates.popularity import PopularityGenerator
 from deezer_apc.candidates.rp3beta import RP3BetaGenerator
+from deezer_apc.candidates.svd import PureSVDGenerator
 from deezer_apc.candidates.titles import TitleEncoderGenerator, TitleExactGenerator
 from deezer_apc.config import CandidateSettings
 from deezer_apc.data.embeddings import Embeddings
@@ -60,6 +61,7 @@ FACTORIES: dict[str, Factory] = {
     "audio": _audio,
     "artist": _artist,
     "rp3": lambda ctx, s, r: RP3BetaGenerator(ctx, s),
+    "svd": lambda ctx, s, r: PureSVDGenerator(ctx, s),
 }
 
 

@@ -152,3 +152,16 @@ def test_audio_projection_streamed_in_batches(synthetic_config) -> None:
     cos_full = full.audio.vectors(rows) @ full.audio.vectors(rows).T
     cos_proj = proj.audio.vectors(rows) @ proj.audio.vectors(rows).T
     assert np.corrcoef(cos_full.ravel(), cos_proj.ravel())[0, 1] > 0.8  # similarities mostly preserved
+
+
+def test_audio_center_projection_and_fingerprint(synthetic_config) -> None:
+    from deezer_apc.data.loader import dataset_fingerprint
+
+    over = ["data.audio_dim=4", "data.audio_batch_rows=100", "data.audio_fit_rows=300"]
+    plain = load_settings(synthetic_config, over)
+    centred = load_settings(synthetic_config, [*over, "data.audio_center=true"])
+    assert "audio_center" not in dataset_fingerprint(plain)  # off: existing caches stay valid
+    assert dataset_fingerprint(centred)["audio_center"] is True
+    proj = read_raw_dataset(centred)
+    assert proj.audio.dim == 4 and proj.audio.codes.dtype == np.int8
+    np.testing.assert_allclose(proj.audio.scale, read_raw_dataset(plain).audio.scale)
