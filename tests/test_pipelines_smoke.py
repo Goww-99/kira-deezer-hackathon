@@ -115,3 +115,23 @@ def test_weight_tuning_never_hurts_val_a(synthetic_config) -> None:
         return evaluate_frame(frame[frame.playlist_id.isin(set(val_a.queries.ids))], "blend", val_a).score
 
     assert score(weights) >= score(start) - 1e-9
+
+
+def test_level3_end_to_end(synthetic_config) -> None:
+    from deezer_apc.pipelines.level2_ensemble import run_level2
+    from deezer_apc.pipelines.level3_ranker import MissingPoolsError, run_level3
+
+    settings = load_settings(
+        synthetic_config, ["tuning.rounds=1", "tuning.grid=[0.0, 1.0]", "ranking.lgbm_n_estimators=50"]
+    )
+    with pytest.raises(MissingPoolsError):
+        run_level3(settings)  # level 2 has not run yet
+    run_level2(settings)
+    result = run_level3(settings)
+    assert {"level 2 blend", "LightGBM"} <= set(result.reports)
+    assert result.val_best.score >= result.reports["level 2 blend"].score  # never worse than the blend
+    assert result.submission.rows == 50 * 39
+    assert "label" not in result.importance.index
+    assert (settings.cache_dir / "level3" / "lgbm.txt").exists()
+    log = pd.read_csv(settings.output.experiments_csv, dtype=str)
+    assert log.iloc[-1]["level"] == "3"

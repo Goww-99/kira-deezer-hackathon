@@ -147,6 +147,19 @@ class RankingSettings:
     max_neg: int = 150
     use_catboost: bool = True
     early_stopping_rounds: int = 100
+    stop_fraction: float = 0.2
+    lgbm_objective: str = "lambdarank"
+    lgbm_n_estimators: int = 2000
+    lgbm_learning_rate: float = 0.05
+    lgbm_num_leaves: int = 63
+    lgbm_min_child_samples: int = 50
+    lgbm_subsample: float = 0.8
+    lgbm_colsample: float = 0.8
+    lgbm_truncation_level: int = 60
+    catboost_iterations: int = 1500
+    catboost_depth: int = 8
+    catboost_learning_rate: float = 0.06
+    importance_top: int = 25
 
 
 @dataclass(frozen=True)

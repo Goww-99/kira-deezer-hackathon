@@ -16,6 +16,7 @@ from deezer_apc.pipelines.common import SplitMismatchError
 from deezer_apc.pipelines.data_check import validate_data
 from deezer_apc.pipelines.level1_baseline import run_level1
 from deezer_apc.pipelines.level2_ensemble import run_level2
+from deezer_apc.pipelines.level3_ranker import MissingPoolsError, run_level3
 from deezer_apc.pipelines.submission_check import build_split_command, check_submission_file
 from deezer_apc.pipelines.tuning import run_tuning
 from deezer_apc.submission.writer import SubmissionError
@@ -24,7 +25,7 @@ log = get_logger(__name__)
 
 # command -> milestone that implements it (HANDOVER §7)
 _PLANNED = {
-    "run": "M5 (level 3) - M6 (level 4)",
+    "run": "M6 (level 4)",
     "evaluate": "a later milestone (needs the official evaluator)",
 }
 
@@ -79,7 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return _dispatch(args, settings)
-    except (SchemaError, SplitMismatchError, SubmissionError, ConfigError) as exc:
+    except (SchemaError, SplitMismatchError, SubmissionError, ConfigError, MissingPoolsError) as exc:
         log.error("%s", exc)
         return 1
 
@@ -98,6 +99,9 @@ def _dispatch(args: argparse.Namespace, settings: Settings) -> int:
         return 0
     if args.command == "run" and args.level in (1, 2):
         print((run_level1 if args.level == 1 else run_level2)(settings).text)
+        return 0
+    if args.command == "run" and args.level == 3:
+        print(run_level3(settings).text)
         return 0
     if args.command == "tune":
         print(run_tuning(settings, args.level).text)

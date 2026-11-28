@@ -123,6 +123,7 @@ def run_level(settings: Settings, spec: LevelSpec) -> LevelResult:
         cache.save_frame(outcome.frame, folder / "cand_val.parquet")
         cache.save_json(outcome.weights, folder / "weights.json")
         cache.save_json(outcome.generators, folder / "generators.json")
+        cache.save_json({"split_id": frozen.split_id, "chosen": outcome.chosen}, folder / "meta.json")
     frame_note = outcome.recall
     del outcome.frame
     gc.collect()

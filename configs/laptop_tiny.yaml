@@ -14,5 +14,6 @@ candidates:
 ranking:
   max_neg: 50
   use_catboost: false
+  lgbm_n_estimators: 300
 sequence:
   device: cpu

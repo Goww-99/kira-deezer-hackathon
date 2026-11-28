@@ -66,10 +66,23 @@ tuning:
   max_playlists: 3000          # Val-A playlists per scenario used by the search
   params: {}                   # `tune` command: {dotted.setting: [values]}, tried one at a time
 
-ranking:
-  max_neg: 150                 # negatives per playlist for ranker training
-  use_catboost: true
+ranking:                       # level 3: trained on Val-A, early-stopped on a slice of Val-A, measured on Val-B
+  max_neg: 150                 # random negatives per playlist for ranker training (all positives kept)
+  use_catboost: true           # CatBoost YetiRank next to LightGBM (slower on CPU)
   early_stopping_rounds: 100
+  stop_fraction: 0.2           # share of Val-A playlists held out for early stopping (keeps Val-B honest)
+  lgbm_objective: lambdarank   # or rank_xendcg
+  lgbm_n_estimators: 2000
+  lgbm_learning_rate: 0.05
+  lgbm_num_leaves: 63
+  lgbm_min_child_samples: 50
+  lgbm_subsample: 0.8
+  lgbm_colsample: 0.8
+  lgbm_truncation_level: 60
+  catboost_iterations: 1500
+  catboost_depth: 8
+  catboost_learning_rate: 0.06
+  importance_top: 25           # features listed in the importance report
 
 sequence:
   device: auto                 # auto = cuda -> mps -> cpu

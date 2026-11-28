@@ -70,10 +70,15 @@ def training_without(dataset: Dataset, split: ValidationSplit) -> Playlists:
     return rest
 
 
-def fill_order(ctx: Context, catalog: Catalog) -> np.ndarray:
-    """Fallback ranking: tracks by training popularity, then never-seen tracks by metadata popularity."""
-    seen = ctx.pop_order[ctx.pop[ctx.pop_order] > 0]
-    unseen = np.flatnonzero(ctx.pop == 0)
+def fill_order(ctx: Context | np.ndarray, catalog: Catalog) -> np.ndarray:
+    """Fallback ranking: tracks by training popularity, then never-seen tracks by metadata popularity.
+
+    Accepts a fitted :class:`Context` or directly the per-track training popularity array.
+    """
+    pop = ctx.pop if isinstance(ctx, Context) else np.asarray(ctx)
+    order = np.argsort(-pop, kind="stable")
+    seen = order[pop[order] > 0]
+    unseen = np.flatnonzero(pop == 0)
     unseen = unseen[np.argsort(-catalog.popularity_score[unseen], kind="stable")]
     return np.concatenate([seen, unseen])
 

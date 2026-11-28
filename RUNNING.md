@@ -50,7 +50,7 @@ commit already contains them (commit message / `RUNNING.md`). If it does, discar
 ```bash
 git checkout Kartikeya && git pull
 source .venv/bin/activate
-pip install -e ".[dev,notebooks,text]" # dependencies may have changed (text = multilingual title model)
+pip install -e ".[dev,notebooks,text,rank]"  # deps may have changed (text = title model, rank = LightGBM/CatBoost)
 pytest -q                              # if this fails on the Mac but the commit says it passed: report it (§5)
 ```
 
@@ -161,7 +161,27 @@ Check:
 5. Submission OK; pools saved in `data/cache/mac_m4pro/level2/` (`cand_val.parquet`, `cand_test.parquet`,
    `weights.json`, `generators.json`) for level 3.
 
-Later levels follow the same pattern (`--level 3`); this section will list them as they land.
+### M5 — level 3 learned ranker (ready; run **after** level 2)
+
+```bash
+pip install -e ".[rank]"     # LightGBM + CatBoost (brew install libomp first, see §2)
+time caffeinate -i python -m deezer_apc run --level 3 --config configs/mac_m4pro.yaml
+```
+or `notebooks/3_ranker.ipynb`. It reads the level-2 pools (`data/cache/mac_m4pro/level2/`); if they are
+missing or from another split it stops with a clear message: run level 2 first. Expected on the M4 Pro:
+roughly 10–20 minutes (features ~1 min, LightGBM a few minutes, CatBoost depth 6 the longest; skip it with
+`--set ranking.use_catboost=false` if it exceeds ~20 min), peak RAM ~5–8 GB.
+
+Check:
+1. Val-B comparison rows: `level 2 blend`, `LightGBM`, `CatBoost`, `LightGBM + CatBoost`. The chosen model is
+   the best of them, so level 3 can never be below the level-2 blend; report how much it gains per scenario.
+2. Feature importance: `blend`, generator ranks/scores, popularity, artist/album overlap and cosines on top is
+   normal. Report the top 10. Anything that looks derived from the answer would be a leakage bug.
+3. `ranker rows: ... train, ... early-stopping` and the LightGBM best iteration (1 or very small = no signal:
+   report it).
+4. Submission OK; a `3_ranker` row in `outputs/experiments.csv`.
+
+Later levels follow the same pattern (`--level 4`); this section will list them as they land.
 
 ## 5. How to report back
 

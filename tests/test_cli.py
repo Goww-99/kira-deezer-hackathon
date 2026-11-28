@@ -22,7 +22,7 @@ def test_bad_override_returns_error_code() -> None:
 
 
 def test_unimplemented_command_says_so() -> None:
-    assert main(["run", "--level", "3", "--config", str(CONFIG_DIR / "base.yaml")]) == 3
+    assert main(["run", "--level", "4", "--config", str(CONFIG_DIR / "base.yaml")]) == 3
 
 
 def test_module_entry_point() -> None:

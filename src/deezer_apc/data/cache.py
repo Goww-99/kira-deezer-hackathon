@@ -50,6 +50,13 @@ def load_json(path: str | Path) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def save_text(text: str, path: str | Path) -> None:
+    """Write a UTF-8 text file (e.g. a LightGBM model dump)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def save_frame(frame: pd.DataFrame, path: str | Path) -> None:
     """Write a DataFrame to parquet."""
     path = Path(path)

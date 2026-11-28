@@ -12,6 +12,8 @@ tuning:
     candidates.cooc_c: [0.0, 0.15, 0.5]
 ranking:
   max_neg: 100
-  use_catboost: true           # disable if training takes > 20 min
+  use_catboost: true           # disable (--set ranking.use_catboost=false) if training takes > 20 min
+  catboost_depth: 6            # lighter than base (8): CPU only on the Mac
+  catboost_iterations: 1000
 sequence:
   device: mps
