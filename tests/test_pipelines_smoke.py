@@ -151,8 +151,8 @@ def test_level3_end_to_end(synthetic_config) -> None:
         run_level3(settings)  # level 2 has not run yet
     run_level2(settings)
     result = run_level3(settings)
-    assert {"level 2 blend", "LightGBM"} <= set(result.reports)
-    assert result.val_best.score >= result.reports["level 2 blend"].score  # never worse than the blend
+    assert {"blend", "LightGBM"} <= set(result.reports)
+    assert result.val_best.score >= result.reports["blend"].score  # never worse than the blend
     assert result.submission.rows == 50 * 36
     assert "label" not in result.importance.index
     assert (settings.cache_dir / "level3" / "lgbm.txt").exists()
@@ -210,3 +210,57 @@ def test_level5_end_to_end(synthetic_config) -> None:
     ranker = get_ranker_split(settings, dataset, frozen)  # reloaded, not rebuilt
     assert len(ranker) == 150 and not set(ranker.queries.ids) & set(frozen.split.queries.ids)
     assert pd.read_csv(settings.output.experiments_csv, dtype=str).iloc[-1]["level"] == "5"
+
+
+def test_level3_options_and_tune3(synthetic_config) -> None:
+    from deezer_apc.pipelines.level2_ensemble import run_level2
+    from deezer_apc.pipelines.level3_ranker import run_level3
+    from deezer_apc.pipelines.tuning import run_tuning, variants
+
+    fast = [
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "ranking.use_catboost=false",
+    ]
+    run_level2(load_settings(synthetic_config, fast))
+    opts = load_settings(synthetic_config, [*fast, "ranking.per_scenario=true", "ranking.lgbm_bag=2"])
+    result = run_level3(opts)
+    assert "per-scenario choice" in result.reports
+    assert "per-scenario choice (made on held-out Val-A)" in result.text
+    tuned = load_settings(
+        synthetic_config,
+        [*fast, "tuning.level3_params={ranking.max_neg: [10], ranking.per_scenario: [true]}"],
+    )
+    assert [v[0] for v in variants(tuned, 3)][1:] == ["ranking.max_neg=10", "ranking.per_scenario=true"]
+    out = run_tuning(tuned, 3)
+    assert len(out.reports) == 3 and "model behind each row" in out.text
+    with pytest.raises(Exception, match="cannot be tuned"):
+        variants(load_settings(synthetic_config, ["tuning.level3_params={candidates.cooc_a: [1.0]}"]), 3)
+
+
+def test_level5_reuses_artifacts_and_tune5(synthetic_config) -> None:
+    from deezer_apc.pipelines.level5_plus import MissingArtifactsError, run_level5
+    from deezer_apc.pipelines.tuning import run_tuning, variants
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+    ]
+    with pytest.raises(MissingArtifactsError):
+        run_tuning(load_settings(synthetic_config, base), 5)
+    first = run_level5(load_settings(synthetic_config, base))
+    folder = load_settings(synthetic_config, base).cache_dir / "level5"
+    stamp = (folder / "val_frame.parquet").stat().st_mtime_ns
+    second = run_level5(load_settings(synthetic_config, [*base, "ranking.per_scenario=true"]))
+    assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # frames reused, not rebuilt
+    assert second.reports["blend"].score == pytest.approx(first.reports["blend"].score)
+    assert "per-scenario choice" in second.reports
+    tuned = load_settings(synthetic_config, [*base, "tuning.level5_params={ranking.lgbm_num_leaves: [7]}"])
+    out = run_tuning(tuned, 5)
+    assert set(out.reports) == {"current settings", "ranking.lgbm_num_leaves=7"}
+    with pytest.raises(Exception, match="max_neg"):
+        variants(load_settings(synthetic_config, ["tuning.level5_params={ranking.max_neg: [10]}"]), 5)

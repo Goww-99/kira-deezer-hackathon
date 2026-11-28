@@ -165,6 +165,8 @@ class TuningSettings:
     max_playlists: int = 3000
     level1_params: dict[str, list[Any]] = field(default_factory=dict)  # validated by the target setting
     level2_params: dict[str, list[Any]] = field(default_factory=dict)
+    level3_params: dict[str, list[Any]] = field(default_factory=dict)
+    level5_params: dict[str, list[Any]] = field(default_factory=dict)
     max_val_playlists: int | None = None
     retune_weights: bool = False
 
@@ -189,6 +191,8 @@ class RankingSettings:
     catboost_depth: int = 8
     catboost_learning_rate: float = 0.06
     importance_top: int = 25
+    lgbm_bag: int = 1
+    per_scenario: bool = False
 
 
 @dataclass(frozen=True)

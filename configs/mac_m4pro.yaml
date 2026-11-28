@@ -19,6 +19,21 @@ tuning:
     candidates.user_knn_beta: [0.4, 0.8]
     candidates.cooc_a: [0.8]
     candidates.n_cand: [300]
+  level3_params:               # python -m deezer_apc tune --level 3 (after level 2; ~1-3 min per variant)
+    ranking.max_neg: [200, 300]
+    ranking.lgbm_num_leaves: [127, 255]
+    ranking.lgbm_learning_rate: [0.03]
+    ranking.lgbm_min_child_samples: [20, 100]
+    ranking.lgbm_objective: [rank_xendcg]
+    ranking.lgbm_bag: [3]
+    ranking.per_scenario: [true]
+  level5_params:               # python -m deezer_apc tune --level 5 (after run --level 5)
+    ranking.lgbm_num_leaves: [127, 255]
+    ranking.lgbm_learning_rate: [0.03]
+    ranking.lgbm_min_child_samples: [20, 100]
+    ranking.lgbm_objective: [rank_xendcg]
+    ranking.lgbm_bag: [3]
+    ranking.per_scenario: [true]
 plus:
   ranker_playlists: 30000      # ~45 min of extra candidate building on the M4 Pro
 ranking:

@@ -36,7 +36,7 @@ from deezer_apc.evaluation.metrics import ScoreReport
 from deezer_apc.evaluation.reports import compare_reports, log_experiment
 from deezer_apc.logging_utils import get_logger, timed
 from deezer_apc.pipelines.blend_level import LevelSpec, resources_of, score_validation
-from deezer_apc.pipelines.common import get_split, training_without
+from deezer_apc.pipelines.common import fill_order, get_split, training_without
 from deezer_apc.pipelines.level1_baseline import level1_spec
 from deezer_apc.pipelines.level2_ensemble import level2_spec
 
@@ -76,19 +76,28 @@ class TuningResult:
     text: str
 
 
+RANKER_LEVELS = (3, 5)
+RANKER_SECTIONS = ("ranking.",)
+
+
 def params_for(settings: Settings, level: int) -> dict[str, list]:
-    """The grid of the level: ``tuning.level1_params`` or ``tuning.level2_params``."""
-    return settings.tuning.level1_params if level == 1 else settings.tuning.level2_params
+    """The grid of the level: ``tuning.level<level>_params``."""
+    return getattr(settings.tuning, f"level{level}_params")
 
 
 def variants(settings: Settings, level: int) -> list[tuple[str, list[str]]]:
     """``[(label, overrides)]``: the current settings first, then one change at a time."""
     out = [(BASELINE, [])]
+    allowed = RANKER_SECTIONS if level in RANKER_LEVELS else TUNABLE_SECTIONS
     for key, values in params_for(settings, level).items():
-        if not key.startswith(TUNABLE_SECTIONS):
+        if not key.startswith(allowed) or (level == 5 and key == "ranking.max_neg"):
             raise ConfigError(
-                f"tuning.level{level}_params: '{key}' cannot be tuned "
-                f"(allowed: {', '.join(TUNABLE_SECTIONS)}*)"
+                f"tuning.level{level}_params: '{key}' cannot be tuned (allowed: {', '.join(allowed)}*"
+                + (
+                    ", except ranking.max_neg: the level-5 training rows are already sampled)"
+                    if level == 5
+                    else ")"
+                )
             )
         for value in values:
             text = value if isinstance(value, str) else json.dumps(value)  # null / true / 0.5 round-trip
@@ -106,6 +115,8 @@ def generator_key(name: str, candidates: CandidateSettings) -> tuple:
 
 def run_tuning(settings: Settings, level: int) -> TuningResult:
     """Score every variant of the level's grid on Val-B (validation only, no submission)."""
+    if level in RANKER_LEVELS:
+        return run_ranker_tuning(settings, level)
     spec_of = {1: level1_spec, 2: level2_spec}[level]
     dataset = load_dataset(settings)
     frozen = get_split(settings, dataset)
@@ -190,3 +201,94 @@ def _generators(
         else:
             out.append(gen)
     return out
+
+
+def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
+    """``tune --level 3|5``: retrain the rankers per ``ranking.*`` variant on fixed features.
+
+    Level 3 computes the features of the level-2 validation pool once (Val-A sampling is redone per variant,
+    so ``max_neg`` / ``stop_fraction`` can vary); level 5 loads the frames of the last ``run --level 5``.
+    CatBoost is retrained only when a variant changes its inputs. Reported per variant: the best of
+    blend / LightGBM / CatBoost / average (/ per-scenario choice) on Val-B.
+    """
+    from deezer_apc.pipelines import ranker_common as rc
+    from deezer_apc.pipelines.level3_ranker import SOURCE_LEVEL, check_pools, holdout_rows, ranker_data
+    from deezer_apc.pipelines.level5_plus import (
+        MissingArtifactsError,
+        get_ranker_split,
+        load_artifacts,
+        plus_ranking,
+    )
+    from deezer_apc.ranking.sampling import sample_training_rows
+
+    dataset = load_dataset(settings)
+    frozen = get_split(settings, dataset)
+    split = frozen.split
+    if level == 3:
+        generators = check_pools(settings.cache_dir / f"level{SOURCE_LEVEL}", frozen.split_id)
+        pop_val = np.bincount(training_without(dataset, split).items, minlength=dataset.catalog.n_items)
+        data = ranker_data(
+            settings, dataset, split, generators, pop_val, settings.cache_dir / f"level{SOURCE_LEVEL}"
+        )
+        frame, features = data.frame, data.features
+    else:
+        settings = plus_ranking(settings)
+        art = load_artifacts(settings, frozen, get_ranker_split(settings, dataset, frozen))
+        if art is None:
+            raise MissingArtifactsError(
+                "tune --level 5 needs the feature frames of `run --level 5` (same settings)"
+            )
+        frame, features, pop_val = art.val_frame, art.features, art.pop_val
+        holdout_a = set(split.queries.ids[split.parts == "A"])
+    fallback = fill_order(pop_val, dataset.catalog)
+    cats: dict[tuple, object] = {}
+    reports: dict[str, ScoreReport] = {}
+    winners: dict[str, str] = {}
+    for label, overrides in variants(settings, level):
+        variant = with_overrides(settings, overrides)
+        if level == 5:
+            variant = plus_ranking(variant)
+            train = art.train_rows
+            stop = sample_training_rows(
+                frame[(frame["part"] == "A").to_numpy()], variant.ranking.max_neg, variant.seed + 1
+            )
+            holdout = holdout_a
+        else:
+            train, stop, holdout = holdout_rows(variant, frame, split)
+        r = variant.ranking
+        cat_key = (
+            r.use_catboost,
+            r.max_neg,
+            r.stop_fraction,
+            r.catboost_iterations,
+            r.catboost_depth,
+            r.catboost_learning_rate,
+            r.early_stopping_rounds,
+        )
+        with timed(log, f"tune level {level}: {label}"):
+            models = rc.train_models(variant, train, stop, features, cat=cats.get(cat_key))
+            cats[cat_key] = models.cat
+            by_label, _ = rc.assess(variant, frame, split, holdout, models, features, fallback)
+        best = max(by_label, key=lambda k: by_label[k].score)
+        reports[label], winners[label] = by_label[best], best
+        log_experiment(
+            settings.output.experiments_csv,
+            level=level,
+            experiment=f"tune{level}:{label}",
+            profile=settings.profile,
+            split_id=frozen.split_id,
+            report=by_label[best],
+            notes=f"best model={best}; "
+            + "; ".join(f"{k}={v.score:.4f}" for k, v in by_label.items() if k != best),
+        )
+    ranked = dict(sorted(reports.items(), key=lambda kv: -kv[1].score))
+    top = next(iter(ranked))
+    lines = "\n".join(f"  {k}: {winners[k]}" for k in ranked)
+    text = (
+        f"Tuning level {level} rankers on Val-B ({len(ranked)} variants, full Val-B), best first "
+        f"(each row = best of blend / LightGBM / CatBoost / average):\n{compare_reports(ranked)}\n\n"
+        f"model behind each row:\n{lines}\n\n"
+        f"best: {top}. To keep it, put it in your preset YAML, then `run --level {level}` "
+        + ("(reuses the saved features: minutes)." if level == 5 else "(~3 min).")
+    )
+    return TuningResult(ranked, text)

@@ -204,7 +204,7 @@ roughly 10–20 minutes (features ~1 min, LightGBM a few minutes, CatBoost depth
 `--set ranking.use_catboost=false` if it exceeds ~20 min), peak RAM ~5–8 GB.
 
 Check:
-1. Val-B comparison rows: `level 2 blend`, `LightGBM`, `CatBoost`, `LightGBM + CatBoost`. The chosen model is
+1. Val-B comparison rows: `blend` (level 2), `LightGBM`, `CatBoost`, `LightGBM + CatBoost`. The chosen model is
    the best of them, so level 3 can never be below the level-2 blend; report how much it gains per scenario.
 2. Feature importance: `blend`, generator ranks/scores, popularity, artist/album overlap and cosines on top is
    normal. Report the top 10. Anything that looks derived from the answer would be a leakage bug.
@@ -254,6 +254,29 @@ Check:
    level 3 in `outputs/experiments.csv`.
 4. Feature importance: are `co_*`, `lift_*`, `same_album_last` in the top 25?
 5. Submission OK (350,000 rows). Do not upload: the team decides by Val-B.
+
+**Saved features:** level 5 saves its feature frames in `data/cache/mac_m4pro/level5/` (a few GB). A later
+`run --level 5` that only changes `ranking.*` settings reuses them and just retrains the ranker (minutes);
+changing generators / candidate / plus settings rebuilds them automatically.
+
+### Tune 3 and tune 5 — ranker settings (ready)
+
+```bash
+time caffeinate -i python -m deezer_apc tune --level 3 --config configs/mac_m4pro.yaml   # after level 2 (+3)
+time caffeinate -i python -m deezer_apc tune --level 5 --config configs/mac_m4pro.yaml   # after run --level 5
+```
+
+Retrains only the rankers for each value in `tuning.level3_params` / `tuning.level5_params` (one change at a
+time): `max_neg` 200 / 300 (level 3 only), `lgbm_num_leaves` 127 / 255, `lgbm_learning_rate` 0.03,
+`lgbm_min_child_samples` 20 / 100, `lgbm_objective` rank_xendcg, `lgbm_bag` 3 (3 LightGBM seeds averaged) and
+`per_scenario` true (best model per scenario, chosen on held-out Val-A, e.g. the blend for title_only).
+Features are computed (level 3) or loaded (level 5) once; CatBoost is reused when a variant does not touch it.
+Scores are on the **full** Val-B, so they are directly comparable with the level runs. Expected: tune 3
+~1–3 min per variant (~20–30 min), tune 5 ~5–10 min per variant (LightGBM on millions of rows).
+
+Report the table and the "model behind each row" list. To keep the winner(s): set them in the preset (or pass
+`--set ranking....`) and re-run the level (`run --level 3` ~3 min; `run --level 5` reuses the saved features).
+No submission is written by `tune`.
 
 Later levels: none planned (M7 = documentation).
 

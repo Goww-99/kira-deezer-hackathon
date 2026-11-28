@@ -18,7 +18,7 @@ from deezer_apc.pipelines.level1_baseline import run_level1
 from deezer_apc.pipelines.level2_ensemble import run_level2
 from deezer_apc.pipelines.level3_ranker import MissingPoolsError, run_level3
 from deezer_apc.pipelines.level4_sequence import run_level4
-from deezer_apc.pipelines.level5_plus import run_level5
+from deezer_apc.pipelines.level5_plus import MissingArtifactsError, run_level5
 from deezer_apc.pipelines.submission_check import build_split_command, check_submission_file
 from deezer_apc.pipelines.tuning import run_tuning
 from deezer_apc.submission.writer import SubmissionError
@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = with_config(sub.add_parser("run", help="run a level end to end and write a submission"))
     run.add_argument("--level", type=int, choices=[1, 2, 3, 4, 5], required=True)
     tune = with_config(sub.add_parser("tune", help="try tuning.level<N>_params one at a time (no CSV)"))
-    tune.add_argument("--level", type=int, choices=[1, 2], required=True)
+    tune.add_argument("--level", type=int, choices=[1, 2, 3, 5], required=True)
     check = with_config(sub.add_parser("check-submission", help="validate a submission CSV"))
     check.add_argument("path")
     ev = with_config(sub.add_parser("evaluate", help="score predictions on the validation split"))
@@ -81,7 +81,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return _dispatch(args, settings)
-    except (SchemaError, SplitMismatchError, SubmissionError, ConfigError, MissingPoolsError) as exc:
+    except (
+        SchemaError,
+        SplitMismatchError,
+        SubmissionError,
+        ConfigError,
+        MissingPoolsError,
+        MissingArtifactsError,
+    ) as exc:
         log.error("%s", exc)
         return 1
 
