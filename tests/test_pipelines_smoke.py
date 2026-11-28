@@ -289,3 +289,33 @@ def test_tune4(synthetic_config) -> None:
     assert len(list((tuned.cache_dir / "level4").glob("sasrec_*.pt"))) == 2  # both configurations kept
     with pytest.raises(Exception, match="cannot be tuned"):
         variants(load_settings(synthetic_config, ["tuning.level4_params={candidates.cooc_a: [1.0]}"]), 4)
+
+
+def test_level6_ensemble(synthetic_config) -> None:
+    from deezer_apc.pipelines.level2_ensemble import run_level2
+    from deezer_apc.pipelines.level5_plus import run_level5
+    from deezer_apc.pipelines.level6_ensemble import run_level6
+
+    fast = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "ranking.use_catboost=false",
+        "ensemble.grid=[0.0, 1.0]",
+    ]
+    run_level2(load_settings(synthetic_config, fast))
+    run_level5(load_settings(synthetic_config, fast))
+    planb = [
+        *fast,
+        "plus.tag=_planb",
+        "candidates.svd_top=300",
+        "candidates.svd_factors=8",
+        "plus.generators=[pop, title, cooc, item_knn, rp3, svd]",
+    ]
+    run_level5(load_settings(synthetic_config, planb))
+    result = run_level6(load_settings(synthetic_config, [*fast, "ensemble.plus_tags=['', _planb]"]))
+    assert {"level3", "level5", "level5_planb", "ensemble"} <= set(result.reports)
+    assert result.submission.rows == 50 * 36
+    assert sum(result.weights.values()) > 0

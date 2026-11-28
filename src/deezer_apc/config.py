@@ -76,6 +76,9 @@ class CandidateSettings:
     emb_recency_min: float = 0.5
     rp3_alpha: float = 1.0
     rp3_beta: float = 0.5
+    svd_top: int = 200_000
+    svd_factors: int = 128
+    svd_iter: int = 4
 
 
 def _level1_weights() -> dict[str, dict[str, float]]:
@@ -150,6 +153,23 @@ class PlusSettings:
     transductive: bool = True
     pair_max_rows: int = 50_000
     use_catboost: bool = False
+    tag: str = ""
+
+
+@dataclass(frozen=True)
+class EnsembleSettings:
+    """Level 6: rank-average of the level-3 ranker and one or more level-5 rankers (``level5<tag>`` folders).
+
+    ``plus_tags`` lists the level-5 runs to include (``""`` = the default ``level5`` folder);
+    ``include_level3``
+    adds the level-3 ranker on the level-2 pools; ``grid`` = weights tried per source (chosen on Val-A
+    playlists no model was trained or tuned on).
+    """
+
+    include_level3: bool = True
+    plus_tags: list[str] = field(default_factory=lambda: [""])
+    grid: list[float] = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75, 1.0])
+    missing_rank: int = 2000
 
 
 @dataclass(frozen=True)
@@ -242,6 +262,7 @@ class Settings:
     level2: Level2Settings = field(default_factory=Level2Settings)
     tuning: TuningSettings = field(default_factory=TuningSettings)
     plus: PlusSettings = field(default_factory=PlusSettings)
+    ensemble: EnsembleSettings = field(default_factory=EnsembleSettings)
     ranking: RankingSettings = field(default_factory=RankingSettings)
     sequence: SequenceSettings = field(default_factory=SequenceSettings)
     output: OutputSettings = field(default_factory=OutputSettings)

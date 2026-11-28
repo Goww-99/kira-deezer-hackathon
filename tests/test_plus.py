@@ -101,3 +101,15 @@ def test_val_a_halves_are_disjoint_and_cover_val_a() -> None:
     assert tune | choice == a_ids and not tune & choice
     assert abs(len(tune) - len(choice)) <= 1
     assert val_a_halves(split, seed=3) == (tune, choice)  # deterministic
+
+
+def test_puresvd_generator() -> None:
+    from deezer_apc.candidates.svd import PureSVDGenerator
+
+    ctx = Context(make_playlists(TRAIN), N)
+    gen = PureSVDGenerator(ctx, CandidateSettings(svd_top=N, svd_factors=2, svd_iter=5))
+    scores = gen.score(_q([0, 1]))
+    assert (np.diff(scores.indices) > 0).all()
+    values = scores.gather(np.arange(N))
+    assert values[2] > values[6]  # same genre above the other genre
+    assert gen.score(_q([])) is None

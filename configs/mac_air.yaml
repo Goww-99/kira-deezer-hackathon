@@ -1,0 +1,24 @@
+# MacBook Air (Apple Silicon, 16 GB assumed). Branch Kartikeya_2: "Plan B" level 5 + level 6 ensemble.
+# Only differences from base.yaml are listed. For 8 GB see AIR_RUN.md.
+data:
+  duckdb_memory_limit: 6GB
+validation:
+  n_val: 10000                 # same seed as the M4 Pro preset -> same validation playlists
+candidates:
+  n_cand: 200
+  cooc_b: 3.0                  # tune 1 on the M4 Pro: +0.0045 Val-B
+  ease_top: 15000              # EASE inversion is the RAM peak (15k -> ~2.7 GB)
+  svd_top: 150000
+ranking:
+  max_neg: 100
+  lgbm_objective: rank_xendcg  # tune 3 on the M4 Pro: best variant
+  per_scenario: true           # tune 3: keeps title_only at the blend level
+  catboost_depth: 6
+  catboost_iterations: 1000
+plus:
+  generators: [pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd]
+  ranker_playlists: 15000      # half of the M4 Pro (RAM / time)
+  chunk_playlists: 2500
+  use_catboost: true
+sequence:
+  device: mps

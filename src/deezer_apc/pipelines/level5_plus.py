@@ -143,13 +143,13 @@ def run_level5(settings: Settings) -> Level5Result:
         notes=f"chosen={chosen}; ranker_rows={len(art.train_rows)}; "
         + "; ".join(f"{k}={v.score:.4f}" for k, v in reports.items() if k != chosen),
     )
-    cache.save_text(lgbm.model_text(models.lgbm[0]), settings.cache_dir / f"level{LEVEL}" / "lgbm.txt")
+    cache.save_text(lgbm.model_text(models.lgbm[0]), level5_dir(settings) / "lgbm.txt")
     recall = pd.DataFrame(art.meta["recall"])
     n_train = len(art.train_rows)
     del art.val_frame, art.train_rows
     gc.collect()
     with timed(log, "test: prediction + submission"):
-        test_frame = cache.load_frame(settings.cache_dir / f"level{LEVEL}" / "test_frame.parquet")
+        test_frame = cache.load_frame(level5_dir(settings) / "test_frame.parquet")
         rc.score(test_frame, models, art.features)
         column = rc.apply_choice(test_frame, chosen, choice)
         check = write_ranked(settings, test_frame, column, dataset, art.pop_full, LEVEL)
@@ -167,6 +167,11 @@ def run_level5(settings: Settings) -> Level5Result:
         ]
     )
     return Level5Result(reports, chosen, importance, recall, check, frozen.split_id, text)
+
+
+def level5_dir(settings: Settings):
+    """``<cache_dir>/<profile>/level5<plus.tag>``: separate folders for level-5 variants (e.g. ``_planb``)."""
+    return settings.cache_dir / f"level{LEVEL}{settings.plus.tag}"
 
 
 def val_a_halves(split: ValidationSplit, seed: int) -> tuple[set, set]:
@@ -202,7 +207,7 @@ def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) 
 def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit) -> dict:
     """What the saved feature frames depend on (ranker settings other than ``max_neg`` are excluded)."""
     s = settings.to_dict()
-    plus = {k: v for k, v in s["plus"].items() if k != "use_catboost"}
+    plus = {k: v for k, v in s["plus"].items() if k not in ("use_catboost", "tag")}
     return {
         "format": ARTIFACTS_FORMAT,
         "split_id": frozen.split_id,
@@ -217,18 +222,23 @@ def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split:
 
 
 def load_artifacts(
-    settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit
+    settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit, strict: bool = True
 ) -> Artifacts | None:
-    """Saved feature frames if their fingerprint matches the current settings, else ``None``."""
-    folder = settings.cache_dir / f"level{LEVEL}"
+    """Saved feature frames if their fingerprint matches the current settings, else ``None``.
+
+    ``strict=False`` (ensemble) only requires the same validation and ranker splits: the frames may have been
+    built with other candidate settings (e.g. a ``plus.tag`` variant run with ``--set`` overrides).
+    """
+    folder = level5_dir(settings)
     path = folder / "artifacts.json"
     if not path.exists():
         return None
     meta = cache.load_json(path)
-    if meta.get("fingerprint") != json.loads(
-        json.dumps(artifacts_fingerprint(settings, frozen, ranker_split))
-    ):
-        log.info("level 5: saved feature frames do not match the current settings: rebuilding")
+    wanted = json.loads(json.dumps(artifacts_fingerprint(settings, frozen, ranker_split)))
+    saved = meta.get("fingerprint", {})
+    keys = wanted if strict else ("format", "split_id", "ranker_ids")
+    if any(saved.get(k) != wanted[k] for k in keys):
+        log.info("level 5: saved feature frames in %s do not match the current settings", folder)
         return None
     pops = cache.load_arrays(folder / "pop.npz")
     return Artifacts(
@@ -244,7 +254,7 @@ def build_artifacts(
     settings: Settings, dataset: Dataset, frozen: FrozenSplit, ranker_split: ValidationSplit
 ) -> None:
     """Build and save the validation frame, the sampled ranker rows and the test frame."""
-    folder = settings.cache_dir / f"level{LEVEL}"
+    folder = level5_dir(settings)
     (folder / "artifacts.json").unlink(missing_ok=True)
     with timed(log, "fit generators (training minus validation and ranker split)"):
         ctx = Context(

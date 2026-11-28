@@ -43,6 +43,9 @@ candidates:
   emb_recency_min: 0.5         # embedding kNN: weight of the first seed (last seed = 1) when order matters
   rp3_alpha: 1.0               # RP3beta: seed -> playlist step damped by pop(seed) ** alpha
   rp3_beta: 0.5                # RP3beta: arrival score divided by pop(track) ** beta
+  svd_top: 200000              # PureSVD: most popular tracks factorised
+  svd_factors: 128             # PureSVD: latent factors
+  svd_iter: 4                  # PureSVD: randomized-SVD power iterations
 
 level1:                        # baseline: z-scores of each generator, weighted sum per scenario
   generators: [pop, title, cooc]
@@ -82,6 +85,13 @@ plus:                          # level 5 ("level 3+"): run --level 5
   transductive: true           # add the seeds of the scored playlists (validation / test) to the training matrix
   pair_max_rows: 50000         # pair features: at most this many neighbour playlists per query
   use_catboost: false          # CatBoost on millions of rows is slow on CPU
+  tag: ""                      # saves to level5<tag>/ (e.g. _planb) so variants do not overwrite each other
+
+ensemble:                      # level 6: run --level 6 (rank-average of trained rankers)
+  include_level3: true         # level-3 ranker on the level-2 pools (needs run --level 2)
+  plus_tags: [""]               # level-5 runs to include: "" = level5/, "_planb" = level5_planb/
+  grid: [0.0, 0.25, 0.5, 0.75, 1.0]   # weight tried per source
+  missing_rank: 2000           # rank given to a track a source did not propose
 
 ranking:                       # level 3: trained on Val-A, early-stopped on a slice of Val-A, measured on Val-B
   max_neg: 150                 # random negatives per playlist for ranker training (all positives kept)

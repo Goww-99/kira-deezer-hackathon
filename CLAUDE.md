@@ -1,5 +1,7 @@
 # CLAUDE.md — rules for this repository
 
+> **On the MacBook Air (branch `Kartikeya_2`)?** Follow [`AIR_RUN.md`](AIR_RUN.md).
+>
 > **On the run machine (MacBook Pro M4 Pro that runs the pipeline on real data)?** Follow
 > [`RUNNING.md`](RUNNING.md) instead of the development rules below: run, check, report; small fixes only on
 > the `run-fixes` branch.

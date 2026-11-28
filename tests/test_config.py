@@ -5,7 +5,7 @@ import pytest
 from deezer_apc.config import ConfigError, Settings, anchor_paths, load_settings, with_overrides
 from tests.conftest import CONFIG_DIR, REPO_ROOT
 
-PRESETS = ["base", "mac_m4pro", "laptop_tiny", "colab_gpu"]
+PRESETS = ["base", "mac_m4pro", "laptop_tiny", "colab_gpu", "mac_air"]
 
 
 @pytest.mark.parametrize("name", PRESETS)

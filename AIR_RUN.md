@@ -1,0 +1,90 @@
+# AIR_RUN.md — MacBook Air, branch `Kartikeya_2`
+
+Goal: an independent run of the new approach on the MacBook Air, from scratch.
+
+- **Level 5, "Plan B":** a ranker trained on extra test-like playlists, with pair features. Candidates come
+  from 12 generators, including the new **PureSVD**.
+- **Level 6:** a rank-average **ensemble** of the level 3 ranker and the level 5 ranker.
+
+Output: `outputs/submissions/submission_6_<timestamp>.csv` (350,000 rows). Decide on uploads with the team,
+using Val-B.
+
+## 1. Setup (once)
+
+```bash
+git clone https://github.com/Goww-99/kira-deezer-hackathon.git
+cd kira-deezer-hackathon
+git checkout Kartikeya_2
+python3 --version                                  # >= 3.11
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,text,rank]"
+brew install libomp
+pytest -q                                          # all must pass
+```
+
+**LightGBM + PyTorch in one process** (the title encoder loads PyTorch, the ranker loads LightGBM). Without
+this fix the run can crash with a segfault:
+
+```bash
+TL=$(python -c "import torch, os; print(os.path.join(os.path.dirname(torch.__file__), 'lib', 'libomp.dylib'))")
+cp -p "$TL" "$TL.torch-original"
+ln -sf /opt/homebrew/opt/libomp/lib/libomp.dylib "$TL"
+python -c "import torch, lightgbm; print('ok')"
+```
+
+**Data** (about 4.5 GB, needs the team code). Put it in `data/raw/`:
+
+```bash
+python3 download-datasets.py --output data/raw --include-audio
+```
+
+If the data is already somewhere else on this Mac: `ln -s /path/to/dataset data/raw`.
+
+## 2. Runs (one at a time, Mac plugged in)
+
+Use `caffeinate -i` so the Mac does not sleep. All commands use `--config configs/mac_air.yaml`.
+
+| # | Command | Time on the Air (estimate) | Output |
+|---|---|---|---|
+| 1 | `caffeinate -i python -m deezer_apc validate-data --config configs/mac_air.yaml` | 3–5 min | data check |
+| 2 | `caffeinate -i python -m deezer_apc run --level 2 --config configs/mac_air.yaml` | 30–45 min | pools for level 3, `submission_2` |
+| 3 | `caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml` | 2.5–4 h | `submission_5` + saved features |
+| 4 | `caffeinate -i python -m deezer_apc run --level 6 --config configs/mac_air.yaml` | 20–40 min | `submission_6` (ensemble) |
+
+If short on time, run 3 alone gives a complete `submission_5`. Run 4 needs runs 2 and 3.
+
+## 3. What to check
+
+- **Run 1:** the test scenarios found must be exactly 702 / 682 / 710 / 722 / 3,500 / 684.
+- **Run 2:** the last table, `tuned weights`, should be about **0.167**. That is the M4 Pro reference, on the
+  same validation playlists.
+- **Run 3:**
+  - The candidate recall table must have an `svd` column.
+  - The `Val-B comparison` table compares the blend with the rankers.
+  - Write down the chosen model's score: the M4 Pro reference is level 3 = **0.1826**.
+- **Run 4:** the table lists `level3`, `level5`, `ensemble` and the weights. Keep the **ensemble** if it
+  beats both sources.
+
+Every run appends a line to `outputs/experiments.csv`.
+
+## 4. Memory (16 GB assumed)
+
+- **Out of memory or heavy swapping:**
+  - `--set plus.chunk_playlists=1500`
+  - `--set candidates.ease_top=10000`
+  - `--set plus.ranker_playlists=10000`
+- **8 GB Air:** do not run levels 5/6 on the full data. Use `--config configs/laptop_tiny.yaml`, which runs
+  on a sample and only tests the code.
+- **Time short:** `--set plus.use_catboost=false` saves about 10 minutes in runs 3 and 4.
+
+## 5. Report back
+
+After each run, copy the printed output (from the `Val-B comparison` table to the `submission:` line), plus
+the time and peak memory from Activity Monitor. Then:
+
+```bash
+git add run_reports/<file>.md && git commit -m "report: ..." && git push
+```
+
+Put the report in `run_reports/` on `Kartikeya_2`. Do not commit `data/` or `outputs/`. Do not upload a CSV
+without the team's go.
