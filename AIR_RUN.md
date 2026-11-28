@@ -85,6 +85,10 @@ Memory: run 5 is expected to peak around 10–11 GB (round 1 with 15k: 8.8 GB). 
 
 ### Round 3 — recall focus + audio study (after round 2)
 
+Round 2 result (2026-11-29): 25k level 5 = **0.1940** (NDCG 0.2215, Recall 0.1726, LightGBM healthy at
+iteration 456); level 6 (15k + 25k) = 0.1942, only +0.0001, so the 15k ranker adds nothing: build on the 25k.
+This Air's best so far = 0.1942; the FINAL's VERDICT must beat it by more than 0.001.
+
 Leaderboard (level 5): NDCG 0.234, Recall 0.166. A Recall point is worth about 2x an NDCG point in the score.
 Tune 5 runs on the 25k frames from round 2 (no rebuild); the audio study only reads audio.
 
@@ -131,6 +135,14 @@ caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml \
   the `model zoo:` lines; the **VERDICT** line.
 - **Report** as `run_reports/2026-11-29_final_mac_air.md`: the full command used, the Val-B table, NDCG / Recall of
   the chosen model, the verdict line, time and peak memory.
+
+### MORNING — send the final ranking to the MacBook Pro (1 min)
+
+Every level-5 run now also writes `outputs/exports/ranks_mac_air<tag>_<time>.parquet` (path printed as
+`rank export (for blend): …`). Take the file of this Air's best run (the FINAL if its VERDICT said NEW BEST,
+otherwise round 2's 25k run) and AirDrop it to the MacBook Pro. The Pro blends it with its own final model
+(`blend`, ~10 min); this Air's own `submission_5` stays the fallback. Write the file name you sent in the final
+report.
 
 ## 3. What to check
 

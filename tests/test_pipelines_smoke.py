@@ -390,3 +390,33 @@ def test_audio_study(synthetic_config) -> None:
     assert len(table) == 1 + 3 * 2
     assert table["overlap@10"].between(0, 1).all()
     assert "centred PCA -> int8 (fix)" in result.text
+
+
+def test_blend_two_exports(synthetic_config) -> None:
+    from deezer_apc.pipelines.blend_exports import run_blend
+    from deezer_apc.pipelines.level5_plus import run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "output.blend_grid=[0.0, 0.5, 1.0]",
+    ]
+    other = [*base, "plus.tag=_b", "plus.ranker_seed=8", "plus.generators=[pop, title, cooc, rp3]"]
+    first = run_level5(load_settings(synthetic_config, base))
+    second = run_level5(load_settings(synthetic_config, other))
+    folder = Path(load_settings(synthetic_config, base).output.dir) / "exports"
+    paths = [sorted(folder.glob(f"ranks_synthetic{tag}_2*.parquet"))[-1] for tag in ("", "_b")]
+    assert all(p.exists() for p in paths) and paths[0] != paths[1]
+    result = run_blend(load_settings(synthetic_config, base), [str(p) for p in paths])
+    names = [k for k in result.reports if k != "blend"]
+    assert len(names) == 2 and "blend" in result.reports
+    recomputed = sorted(result.reports[n].score for n in names)
+    expected = sorted([first.reports[first.chosen].score, second.reports[second.chosen].score])
+    assert recomputed == pytest.approx(expected, abs=1e-9)  # export keeps each model's own Val-B
+    assert sum(result.weights.values()) > 0 and "VERDICT" in result.verdict
+    assert result.submission.rows == 50 * 36
+    with pytest.raises(ValueError, match="at least two"):
+        run_blend(load_settings(synthetic_config, base), [str(paths[0])])

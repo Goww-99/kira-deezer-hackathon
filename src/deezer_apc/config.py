@@ -271,6 +271,8 @@ class OutputSettings:
     experiments_csv: str = "outputs/experiments.csv"
     include_controls: bool = False
     champion_margin: float = 0.001
+    export_top: int = 300
+    blend_grid: list[float] = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75, 1.0])
 
 
 @dataclass(frozen=True)

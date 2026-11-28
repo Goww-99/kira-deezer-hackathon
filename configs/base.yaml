@@ -149,6 +149,8 @@ study:                         # python -m deezer_apc audio-study (reads audio o
 
 output:
   champion_margin: 0.001       # a run is a NEW BEST only if it beats the previous best Val-B by this
+  export_top: 300              # level 5 exports its best 300 tracks per playlist (outputs/exports/) for `blend`
+  blend_grid: [0.0, 0.25, 0.5, 0.75, 1.0]   # `blend`: weights tried per input file
   dir: outputs
   submissions_dir: outputs/submissions
   experiments_csv: outputs/experiments.csv

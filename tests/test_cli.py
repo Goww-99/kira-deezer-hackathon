@@ -31,3 +31,11 @@ def test_module_entry_point() -> None:
     )
     assert result.returncode == 0
     assert "validate-data" in result.stdout
+
+
+def test_blend_and_audio_study_commands_parse() -> None:
+    from deezer_apc.cli import build_parser
+
+    args = build_parser().parse_args(["blend", "--config", "c.yaml", "--inputs", "a.parquet", "b.parquet"])
+    assert args.command == "blend" and args.inputs == ["a.parquet", "b.parquet"]
+    assert build_parser().parse_args(["audio-study", "--config", "c.yaml"]).command == "audio-study"
