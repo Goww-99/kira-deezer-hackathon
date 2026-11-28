@@ -223,7 +223,9 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
     from deezer_apc.pipelines import ranker_common as rc
     from deezer_apc.pipelines.level3_ranker import SOURCE_LEVEL, check_pools, holdout_rows, ranker_data
     from deezer_apc.pipelines.level5_plus import (
+        SASREC_COLUMNS,
         MissingArtifactsError,
+        SASRecPlus,
         get_ranker_split,
         load_artifacts,
         plus_ranking,
@@ -243,12 +245,18 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
         frame, features = data.frame, data.features
     else:
         settings = plus_ranking(settings)
-        art = load_artifacts(settings, frozen, get_ranker_split(settings, dataset, frozen))
+        ranker_split = get_ranker_split(settings, dataset, frozen)
+        art = load_artifacts(settings, frozen, ranker_split)
         if art is None:
             raise MissingArtifactsError(
                 "tune --level 5 needs the feature frames of `run --level 5` (same settings)"
             )
         frame, features, pop_val = art.val_frame, art.features, art.pop_val
+        if settings.plus.sasrec_features:
+            sasrec = SASRecPlus(settings, dataset, frozen, ranker_split)
+            sasrec.add(frame, split.queries)
+            sasrec.add(art.train_rows, ranker_split.queries)
+            features = [*features, *SASREC_COLUMNS]
         # same choice half as run --level 5 (the blend was tuned on the other half); max_neg is fixed at
         # level 5, so the early-stopping rows are the same for every variant: sample them once
         holdout_a = val_a_halves(split, settings.seed)[1]

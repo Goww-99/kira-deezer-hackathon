@@ -53,6 +53,15 @@ Use `caffeinate -i` so the Mac does not sleep. All commands use `--config config
 
 If short on time, run 3 alone gives a complete `submission_5`. Run 4 needs runs 2 and 3.
 
+**Optional, only if the M4 Pro's tune 4 shows SASRec helps** (the team will say):
+
+```bash
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml --set plus.sasrec_features=true
+```
+
+This adds SASRec scores to the saved level-5 frames, with no rebuild: about 10–35 min of SASRec training plus
+~15 min of ranking.
+
 ## 3. What to check
 
 - **Run 1:** the test scenarios found must be exactly 702 / 682 / 710 / 722 / 3,500 / 684.

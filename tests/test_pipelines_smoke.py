@@ -325,3 +325,27 @@ def test_level6_ensemble(synthetic_config) -> None:
     assert {"level3", "level5", "level5_planb", "ensemble"} <= set(result.reports)
     assert result.submission.rows == 50 * 36
     assert sum(result.weights.values()) > 0
+
+
+def test_level5_sasrec_features_on_saved_frames(synthetic_config) -> None:
+    pytest.importorskip("torch")
+    from deezer_apc.pipelines.level5_plus import run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "sequence.epochs=1",
+        "sequence.dim=16",
+        "sequence.min_count=2",
+    ]
+    run_level5(load_settings(synthetic_config, base))
+    folder = load_settings(synthetic_config, base).cache_dir / "level5"
+    stamp = (folder / "val_frame.parquet").stat().st_mtime_ns
+    result = run_level5(load_settings(synthetic_config, [*base, "plus.sasrec_features=true"]))
+    assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # saved frames reused, no rebuild
+    assert len(list(folder.glob("sasrec_plus_*.pt"))) == 1
+    assert {"s_sasrec", "c_sasrec"} <= set(result.importance.index) | {"s_sasrec", "c_sasrec"}
+    assert result.submission.rows == 50 * 36

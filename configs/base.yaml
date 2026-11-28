@@ -86,6 +86,7 @@ plus:                          # level 5 ("level 3+"): run --level 5
   pair_max_rows: 50000         # pair features: at most this many neighbour playlists per query
   use_catboost: false          # CatBoost on millions of rows is slow on CPU
   tag: ""                      # saves to level5<tag>/ (e.g. _planb) so variants do not overwrite each other
+  sasrec_features: false       # add SASRec scores (s_sasrec, c_sasrec) to the saved level-5 frames
 
 ensemble:                      # level 6: run --level 6 (rank-average of trained rankers)
   include_level3: true         # level-3 ranker on the level-2 pools (needs run --level 2)

@@ -154,6 +154,7 @@ class PlusSettings:
     pair_max_rows: int = 50_000
     use_catboost: bool = False
     tag: str = ""
+    sasrec_features: bool = False
 
 
 @dataclass(frozen=True)

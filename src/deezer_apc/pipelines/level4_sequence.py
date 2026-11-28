@@ -53,11 +53,11 @@ class SASRecFeatures:
         frozen = get_split(settings, dataset)
         folder = settings.cache_dir / f"level{LEVEL}"
         train_val = training_without(dataset, split)
-        self.models["val"] = _fit_or_load(
+        self.models["val"] = fit_or_load(
             settings, dataset, train_val, folder, "sasrec", {"split_id": frozen.split_id, "train": "val"}
         )
         if settings.sequence.refit_full:
-            self.models["test"] = _fit_or_load(
+            self.models["test"] = fit_or_load(
                 settings,
                 dataset,
                 dataset.train,
@@ -92,7 +92,7 @@ def model_path(folder: Path, stem: str, settings: Settings) -> Path:
     return folder / f"{stem}_{digest}.pt"
 
 
-def _fit_or_load(settings, dataset, train: Playlists, folder: Path, stem: str, meta: dict) -> SASRecModel:
+def fit_or_load(settings, dataset, train: Playlists, folder: Path, stem: str, meta: dict) -> SASRecModel:
     """Load a matching saved model (per-configuration or legacy ``<stem>.pt`` file), else train + save."""
     n_items = dataset.catalog.n_items
     path = model_path(folder, stem, settings)
