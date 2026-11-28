@@ -280,7 +280,8 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
             cats[cat_key] = models.cat
             by_label, _ = rc.assess(variant, frame, split, holdout, models, features, fallback)
         best = max(by_label, key=lambda k: by_label[k].score)
-        reports[label], winners[label] = by_label[best], best
+        reports[label] = by_label[best]
+        winners[label] = f"{best}  (" + ", ".join(f"{k} {v.score:.4f}" for k, v in by_label.items()) + ")"
         log_experiment(
             settings.output.experiments_csv,
             level=level,
@@ -342,7 +343,8 @@ def run_sequence_tuning(settings: Settings) -> TuningResult:
             del frame
         best = max(by_label, key=lambda k: by_label[k].score)
         reports[label] = by_label[best]
-        notes[label] = f"{best}; SASRec alone {sasrec.sanity.score:.4f}"
+        per_model = ", ".join(f"{k} {v.score:.4f}" for k, v in by_label.items())
+        notes[label] = f"{best}; SASRec alone {sasrec.sanity.score:.4f}  ({per_model})"
         log_experiment(
             settings.output.experiments_csv,
             level=SEQUENCE_LEVEL,

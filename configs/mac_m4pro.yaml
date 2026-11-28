@@ -19,31 +19,28 @@ tuning:
     candidates.user_knn_beta: [0.4, 0.8]
     candidates.cooc_a: [0.8]
     candidates.n_cand: [300]
-  level3_params:               # python -m deezer_apc tune --level 3 (after level 2; ~1-3 min per variant)
-    ranking.max_neg: [200, 300]
-    ranking.lgbm_num_leaves: [127, 255]
-    ranking.lgbm_learning_rate: [0.03]
-    ranking.lgbm_min_child_samples: [20, 100]
-    ranking.lgbm_objective: [rank_xendcg]
+  level3_params:               # python -m deezer_apc tune --level 3 (done 18:46: rank_xendcg + per_scenario kept)
+    ranking.lgbm_objective: [lambdarank]   # the previous default, for comparison
     ranking.lgbm_bag: [3]
-    ranking.per_scenario: [true]
+    ranking.catboost_depth: [8]
   level4_params:               # python -m deezer_apc tune --level 4 (after level 2; SASRec retrained per variant)
     sequence.epochs: [6, 10]               # loss was still falling steeply after 3 epochs (6.82 -> 4.37)
     sequence.target: [next]
     sequence.dim: [256]
   level5_params:               # python -m deezer_apc tune --level 5 (after run --level 5)
-    ranking.lgbm_num_leaves: [127, 255]
-    ranking.lgbm_min_child_samples: [20, 100]
-    ranking.lgbm_objective: [rank_xendcg]
+    ranking.lgbm_objective: [lambdarank]   # the previous default, for comparison
+    ranking.per_scenario: [false]
     ranking.lgbm_bag: [3]
+    ranking.lgbm_num_leaves: [127]         # more training rows than level 3: bigger trees may now help
     ranking.catboost_depth: [8]
     ranking.catboost_iterations: [2000]
-    ranking.per_scenario: [true]
 plus:
   ranker_playlists: 30000      # ~45 min of extra candidate building on the M4 Pro
   use_catboost: true           # levels 3-4: CatBoost / average beat LightGBM alone (~10 min on ~4M rows)
 ranking:
-  max_neg: 100
+  max_neg: 100                 # tune 3: 200 / 300 were worse
+  lgbm_objective: rank_xendcg  # tune 3: best variant, 0.1826 vs 0.1819 (title_1 / title_only gains)
+  per_scenario: true           # tune 3: title_only back to the blend level (0.0960 -> 0.0980)
   use_catboost: true           # disable (--set ranking.use_catboost=false) if training takes > 20 min
   catboost_depth: 6            # lighter than base (8): CPU only on the Mac
   catboost_iterations: 1000
