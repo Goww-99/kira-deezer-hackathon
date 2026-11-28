@@ -1,0 +1,57 @@
+{
+  "synthetic": true,
+  "seed": 20261128,
+  "no_source_records_read_or_reused": true,
+  "tracks_metadata_rows": 125000,
+  "train_playlists": 50000,
+  "train_track_occurrences": 3462503,
+  "train_unique_tracks": 125000,
+  "singleton_track_share_pct": 55.59,
+  "top_1pct_track_play_share_pct": 49.78,
+  "top_10pct_track_play_share_pct": 78.14,
+  "playlist_length_percentiles": {
+    "0.0": 5.0,
+    "0.01": 6.0,
+    "0.05": 10.0,
+    "0.25": 25.0,
+    "0.5": 51.0,
+    "0.75": 94.0,
+    "0.9": 152.0,
+    "0.95": 190.0,
+    "0.99": 237.0,
+    "1.0": 250.0
+  },
+  "test_scenarios": [
+    {
+      "seed_len": 0,
+      "has_title": true,
+      "playlists": 702
+    },
+    {
+      "seed_len": 1,
+      "has_title": true,
+      "playlists": 682
+    },
+    {
+      "seed_len": 5,
+      "has_title": false,
+      "playlists": 710
+    },
+    {
+      "seed_len": 10,
+      "has_title": false,
+      "playlists": 722
+    },
+    {
+      "seed_len": 10,
+      "has_title": true,
+      "playlists": 3500
+    },
+    {
+      "seed_len": 25,
+      "has_title": true,
+      "playlists": 684
+    }
+  ],
+  "schema_notes": "Matches train/test/metadata column structure; all values are generated."
+}
