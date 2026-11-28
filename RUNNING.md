@@ -313,8 +313,8 @@ caffeinate -i python -m deezer_apc run --level 6 --config configs/mac_m4pro.yaml
   The weights are chosen on Val-A playlists that neither model trained on, then the result is reported on
   Val-B. Writes `submission_6`.
 - **Expected:** ~20–40 min, peak RAM ~10 GB.
-- **If tune 5 shows `lambdarank` beats `rank_xendcg`** (LightGBM was stuck at best iteration 1 in level 5),
-  add `--set ranking.lgbm_objective=lambdarank`.
+- **Objective:** the preset now uses `lambdarank` (tune 5: `rank_xendcg` left LightGBM at best iteration 1 in level 5),
+  so no extra `--set` is needed.
 
 Check / report:
 1. `ensemble weights (chosen on N untouched Val-A playlists)`: the weights and N.
