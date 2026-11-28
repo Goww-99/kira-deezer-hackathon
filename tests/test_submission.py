@@ -36,14 +36,16 @@ def test_fill_predictions(test_input) -> None:
 
 
 def test_write_and_check(tmp_path, test_input) -> None:
-    check = write_submission(tmp_path / "s.csv", test_input, _preds(test_input), SONGS)
+    check = write_submission(tmp_path / "s.csv", test_input, _preds(test_input), SONGS, include_controls=True)
     assert check.rows == 150 and check.evaluated_playlists == 1 and check.control_playlists == 2
+    default = write_submission(tmp_path / "d.csv", test_input, _preds(test_input), SONGS)
+    assert default.rows == 50 and default.control_playlists == 0  # controls left out by default
     text = (tmp_path / "s.csv").read_text(encoding="utf-8")
     assert text.startswith("playlist_id,rank,track_id\n111,1,109\n")
 
 
 def _written(tmp_path, test_input) -> pd.DataFrame:
-    write_submission(tmp_path / "s.csv", test_input, _preds(test_input), SONGS)
+    write_submission(tmp_path / "s.csv", test_input, _preds(test_input), SONGS, include_controls=True)
     return pd.read_csv(tmp_path / "s.csv", dtype=str)
 
 

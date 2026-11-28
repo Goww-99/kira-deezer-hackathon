@@ -99,8 +99,12 @@ sequence:
   n_neg: 2048                  # shared negatives per batch (sampled softmax)
   target: future               # future = random later track (vl6 trick); next = next track
   max_hours: 3.0               # wall-clock budget for training
+  refit_full: false            # true = retrain on all training playlists for the test (doubles training time)
+  infer_batch: 512             # playlists encoded per forward pass at inference
+  score_chunk_rows: 1000000    # candidate rows scored at once (bounds memory)
 
 output:
   dir: outputs
   submissions_dir: outputs/submissions
   experiments_csv: outputs/experiments.csv
+  include_controls: false      # true = also write the 128 optional control playlists (not scored)

@@ -17,7 +17,7 @@ def test_level1_end_to_end(synthetic_config) -> None:
     settings = load_settings(synthetic_config)
     result = run_level1(settings)
     assert result.submission.path.exists()
-    assert result.submission.rows == 50 * 39
+    assert result.submission.rows == 50 * 36
     assert result.val_popularity is not None
     assert result.val_blend.score > result.val_popularity.score + 0.1  # baseline must beat popularity
     assert (
@@ -130,8 +130,35 @@ def test_level3_end_to_end(synthetic_config) -> None:
     result = run_level3(settings)
     assert {"level 2 blend", "LightGBM"} <= set(result.reports)
     assert result.val_best.score >= result.reports["level 2 blend"].score  # never worse than the blend
-    assert result.submission.rows == 50 * 39
+    assert result.submission.rows == 50 * 36
     assert "label" not in result.importance.index
     assert (settings.cache_dir / "level3" / "lgbm.txt").exists()
     log = pd.read_csv(settings.output.experiments_csv, dtype=str)
     assert log.iloc[-1]["level"] == "3"
+
+
+def test_level4_end_to_end(synthetic_config) -> None:
+    pytest.importorskip("torch")
+    from deezer_apc.pipelines.level2_ensemble import run_level2
+    from deezer_apc.pipelines.level4_sequence import run_level4
+
+    settings = load_settings(
+        synthetic_config,
+        [
+            "tuning.rounds=1",
+            "tuning.grid=[0.0, 1.0]",
+            "ranking.lgbm_n_estimators=50",
+            "ranking.use_catboost=false",
+            "sequence.epochs=1",
+            "sequence.dim=16",
+            "sequence.min_count=2",
+        ],
+    )
+    run_level2(settings)
+    result = run_level4(settings)
+    assert "SASRec sanity check" in result.text and "SASRec alone" in result.text
+    assert result.submission.rows == 50 * 36
+    assert (settings.cache_dir / "level4" / "sasrec.pt").exists()
+    assert pd.read_csv(settings.output.experiments_csv, dtype=str).iloc[-1]["level"] == "4"
+    again = run_level4(settings)  # second run loads the saved model instead of retraining
+    assert again.submission.rows == 50 * 36

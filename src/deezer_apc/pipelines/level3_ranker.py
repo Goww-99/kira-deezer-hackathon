@@ -19,6 +19,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 import pandas as pd
@@ -49,6 +50,16 @@ class MissingPoolsError(RuntimeError):
     """Level-2 pools are missing or were built on another validation split."""
 
 
+class ExtraFeatures(Protocol):
+    """Optional extra feature source for a ranker level (e.g. SASRec scores at level 4)."""
+
+    def prepare(self, settings: Settings, dataset, split: ValidationSplit) -> list[str]:
+        """Fit what is needed; return report lines (e.g. a sanity check)."""
+
+    def add(self, frame: pd.DataFrame, queries: Playlists, split_kind: str) -> None:
+        """Add feature columns in place; ``split_kind`` is ``"val"`` or ``"test"``."""
+
+
 @dataclass(frozen=True)
 class Level3Result:
     """Everything a notebook or the CLI needs to display."""
@@ -68,11 +79,19 @@ class Level3Result:
 
 def run_level3(settings: Settings) -> Level3Result:
     """Run level 3 end to end (needs ``run --level 2`` first, same profile and split)."""
+    return run_ranker(settings, LEVEL, EXPERIMENT)
+
+
+def run_ranker(
+    settings: Settings, level: int, experiment: str, extra: ExtraFeatures | None = None
+) -> Level3Result:
+    """Ranker on the level-2 pools, optionally with extra features; writes ``submission_<level>``."""
     with timed(log, "load dataset"):
         dataset = load_dataset(settings)
     frozen = get_split(settings, dataset)
     source = settings.cache_dir / f"level{SOURCE_LEVEL}"
     generators = _check_pools(source, frozen.split_id)
+    extra_lines = extra.prepare(settings, dataset, frozen.split) if extra is not None else []
     pop_val = np.bincount(training_without(dataset, frozen.split).items, minlength=dataset.catalog.n_items)
     pop_full = np.bincount(dataset.train.items, minlength=dataset.catalog.n_items)
     resources = (dataset.catalog, dataset.collab, dataset.audio)
@@ -84,6 +103,8 @@ def run_level3(settings: Settings) -> Level3Result:
             pop_val,
             *resources,
         )
+        if extra is not None:
+            extra.add(cand_val, frozen.split.queries, "val")
     features = feature_columns(cand_val)
     with timed(log, "train rankers on Val-A"):
         models = _train(settings, cand_val, frozen.split, features)
@@ -92,8 +113,8 @@ def run_level3(settings: Settings) -> Level3Result:
     chosen = max(reports, key=lambda k: reports[k].score)
     log_experiment(
         settings.output.experiments_csv,
-        level=LEVEL,
-        experiment=EXPERIMENT,
+        level=level,
+        experiment=experiment,
         profile=settings.profile,
         split_id=frozen.split_id,
         report=reports[chosen],
@@ -101,18 +122,21 @@ def run_level3(settings: Settings) -> Level3Result:
         + "; ".join(f"{k}={v.score:.4f}" for k, v in reports.items() if k != chosen),
     )
     del cand_val
-    _save_models(settings.cache_dir / f"level{LEVEL}", models, features, importance)
+    _save_models(settings.cache_dir / f"level{level}", models, features, importance)
     with timed(log, "test: features + prediction + submission"):
         cand_test = add_features(
             cache.load_frame(source / "cand_test.parquet"), dataset.test, generators, pop_full, *resources
         )
+        if extra is not None:
+            extra.add(cand_test, dataset.test, "test")
         _score(cand_test, models, features)
-        check = _write(settings, cand_test, SCORE_COLUMNS[chosen], dataset.test, pop_full, dataset)
+        check = _write(settings, cand_test, SCORE_COLUMNS[chosen], dataset.test, pop_full, dataset, level)
     text = "\n\n".join(
         [
             format_split_table(frozen),
+            *extra_lines,
             f"Val-B comparison (score per scenario):\n{compare_reports(reports)}",
-            format_report(reports[chosen], f"Level 3 ({chosen}) on Val-B"),
+            format_report(reports[chosen], f"Level {level} ({chosen}) on Val-B"),
             "LightGBM feature importance (share of gain):\n" + importance.round(4).to_string(),
             f"submission: {check.path} | {check.rows:,} rows | {check.evaluated_playlists:,} evaluated + "
             f"{check.control_playlists:,} control playlists",
@@ -177,12 +201,12 @@ def _compare(settings, frame, split, features, models, pop_val, dataset):
     return reports, lgbm.importance(models["lgbm"], features, settings.ranking.importance_top)
 
 
-def _write(settings, frame, column: str, test: Playlists, pop_full, dataset) -> SubmissionCheck:
+def _write(settings, frame, column: str, test: Playlists, pop_full, dataset, level: int) -> SubmissionCheck:
     top = top_items(frame, column, test.ids, N_RECOMMENDATIONS)
     preds = fill_predictions(top, test, fill_order(pop_full, dataset.catalog))
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    path = Path(settings.output.submissions_dir) / f"submission_{LEVEL}_{stamp}.csv"
-    return write_submission(path, test, preds, dataset.catalog.song_ids)
+    path = Path(settings.output.submissions_dir) / f"submission_{level}_{stamp}.csv"
+    return write_submission(path, test, preds, dataset.catalog.song_ids, settings.output.include_controls)
 
 
 def _save_models(folder: Path, models: dict, features: list[str], importance: pd.Series) -> None:

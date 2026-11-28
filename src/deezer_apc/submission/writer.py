@@ -74,24 +74,31 @@ def fill_predictions(top: np.ndarray, queries: Playlists, fallback: np.ndarray) 
 
 
 def write_submission(
-    path: str | Path, queries: Playlists, predictions: np.ndarray, song_ids: np.ndarray
+    path: str | Path,
+    queries: Playlists,
+    predictions: np.ndarray,
+    song_ids: np.ndarray,
+    include_controls: bool = False,
 ) -> SubmissionCheck:
-    """Write the CSV for every playlist in ``queries`` and validate the written file.
+    """Write the CSV and validate the written file.
 
     Args:
         path: output CSV path (parent folders are created).
         queries: test input playlists (ids, seeds, scenarios).
         predictions: (n, 50) item indices aligned with ``queries`` (see :func:`fill_predictions`).
         song_ids: catalogue ``song_id`` per item index.
+        include_controls: also write the (optional, unscored) control playlists. False gives exactly
+            50 rows x 7,000 evaluated playlists = 350,000 rows, as rules.md specifies.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if predictions.shape != (len(queries), N_RECOMMENDATIONS):
         raise SubmissionError(f"predictions have shape {predictions.shape}, expected ({len(queries)}, 50)")
+    keep = np.array([include_controls or s is not Scenario.OTHER for s in queries.scenarios], bool)
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(SUBMISSION_COLUMNS)
-        for pid, row in zip(queries.ids, predictions, strict=True):
+        for pid, row in zip(queries.ids[keep], predictions[keep], strict=True):
             for rank, item in enumerate(row, start=1):
                 writer.writerow((pid, rank, song_ids[item]))
     return check_submission(path, queries, song_ids)

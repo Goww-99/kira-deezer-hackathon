@@ -17,6 +17,7 @@ from deezer_apc.pipelines.data_check import validate_data
 from deezer_apc.pipelines.level1_baseline import run_level1
 from deezer_apc.pipelines.level2_ensemble import run_level2
 from deezer_apc.pipelines.level3_ranker import MissingPoolsError, run_level3
+from deezer_apc.pipelines.level4_sequence import run_level4
 from deezer_apc.pipelines.submission_check import build_split_command, check_submission_file
 from deezer_apc.pipelines.tuning import run_tuning
 from deezer_apc.submission.writer import SubmissionError
@@ -25,7 +26,6 @@ log = get_logger(__name__)
 
 # command -> milestone that implements it (HANDOVER §7)
 _PLANNED = {
-    "run": "M6 (level 4)",
     "evaluate": "a later milestone (needs the official evaluator)",
 }
 
@@ -100,8 +100,8 @@ def _dispatch(args: argparse.Namespace, settings: Settings) -> int:
     if args.command == "run" and args.level in (1, 2):
         print((run_level1 if args.level == 1 else run_level2)(settings).text)
         return 0
-    if args.command == "run" and args.level == 3:
-        print(run_level3(settings).text)
+    if args.command == "run" and args.level in (3, 4):
+        print((run_level3 if args.level == 3 else run_level4)(settings).text)
         return 0
     if args.command == "tune":
         print(run_tuning(settings, args.level).text)

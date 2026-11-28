@@ -209,7 +209,9 @@ def _predict_test(
     preds = fill_predictions(top, dataset.test, fill_order(ctx, dataset.catalog))
     stamp = time.strftime("%Y%m%d-%H%M%S")
     path = Path(settings.output.submissions_dir) / f"submission_{spec.level}_{stamp}.csv"
-    return write_submission(path, dataset.test, preds, dataset.catalog.song_ids)
+    return write_submission(
+        path, dataset.test, preds, dataset.catalog.song_ids, settings.output.include_controls
+    )
 
 
 def _notes(outcome: ValidationOutcome) -> str:

@@ -16,4 +16,7 @@ ranking:
   catboost_depth: 6            # lighter than base (8): CPU only on the Mac
   catboost_iterations: 1000
 sequence:
-  device: mps
+  device: mps                  # Apple GPU (falls back to CPU automatically if MPS is unavailable)
+  epochs: 3
+  batch_size: 512
+  max_hours: 1.5

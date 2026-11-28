@@ -50,7 +50,7 @@ commit already contains them (commit message / `RUNNING.md`). If it does, discar
 ```bash
 git checkout Kartikeya && git pull
 source .venv/bin/activate
-pip install -e ".[dev,notebooks,text,rank]"  # deps may have changed (text = title model, rank = LightGBM/CatBoost)
+pip install -e ".[dev,notebooks,text,rank,seq]"  # deps may have changed (seq = PyTorch for level 4)
 pytest -q                              # if this fails on the Mac but the commit says it passed: report it (§5)
 ```
 
@@ -115,7 +115,7 @@ What it prints, and what to check:
    - `title_25rand` the best scenario; `title_only` the weakest, roughly half of `first5` / `first10`;
    - `title_1` well above `title_only`.
    Anything else (e.g. level 1 below popularity somewhere): report it.
-4. **Submission line**: `submission OK ... | 356,400 rows | 7,128 playlists (7,000 evaluated + 128 control)`
+4. **Submission line**: `submission OK ... | 350,000 rows | 7,000 playlists (7,000 evaluated + 0 control)`
    (exact counts depend on the download; evaluated must be 7,000). The file is in `outputs/submissions/`.
 5. `outputs/experiments.csv` has a new row (`level 1`, `1_baseline`, split id, scores per scenario).
 
@@ -181,7 +181,28 @@ Check:
    report it).
 4. Submission OK; a `3_ranker` row in `outputs/experiments.csv`.
 
-Later levels follow the same pattern (`--level 4`); this section will list them as they land.
+### M6 — level 4 SASRec sequence model (ready; run **after** level 2, ideally after level 3)
+
+```bash
+pip install -e ".[seq]"      # PyTorch (MPS = Apple GPU is used automatically)
+time caffeinate -i python -m deezer_apc run --level 4 --config configs/mac_m4pro.yaml
+```
+or `notebooks/4_sequence.ipynb`. Trains SASRec on the Apple GPU (preset: 3 epochs, batch 512, capped at
+1.5 h), saves it to `data/cache/mac_m4pro/level4/sasrec.pt` (re-runs reload it: no retraining), then retrains
+the level-3 rankers with two extra features (`s_sasrec`, `r_sasrec`). Expected: training roughly 20–90 min
+(log line per epoch with the loss and elapsed time), then ~15 min like level 3; peak RAM ~8–12 GB.
+If MPS errors out: `--set sequence.device=cpu` (much slower) and report the error.
+
+Check:
+1. Log `SASRec: vocabulary ... tracks, device mps` and a **decreasing loss** per epoch.
+2. **Sanity check table:** `SASRec alone` must clearly beat `popularity` on the seeded scenarios
+   (`title_only` is equal by design: no seeds). If it does not, the model is under-trained: report it
+   (more epochs: `--set sequence.epochs=6`; the saved model is retrained automatically when settings change).
+3. `SASRec features (val): xx% of candidate rows scored` (out-of-vocabulary tracks are NaN).
+4. Val-B comparison as in level 3; compare the chosen score with the `3_ranker` row in `outputs/experiments.csv`.
+   Submit `submission_4` only if it beats level 3.
+
+Later levels: none planned (M7 = documentation).
 
 ## 5. How to report back
 

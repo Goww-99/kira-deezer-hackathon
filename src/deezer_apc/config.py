@@ -181,6 +181,9 @@ class SequenceSettings:
     n_neg: int = 2048
     target: str = "future"
     max_hours: float = 3.0
+    refit_full: bool = False
+    infer_batch: int = 512
+    score_chunk_rows: int = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -190,6 +193,7 @@ class OutputSettings:
     dir: str = "outputs"
     submissions_dir: str = "outputs/submissions"
     experiments_csv: str = "outputs/experiments.csv"
+    include_controls: bool = False
 
 
 @dataclass(frozen=True)
