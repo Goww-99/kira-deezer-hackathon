@@ -89,3 +89,15 @@ def test_split_exclusion() -> None:
     taken = pd.Index(train.ids).isin(first.queries.ids)
     second = build_split(train, ValidationSettings(n_val=20, seed=1), exclude=taken)
     assert not set(first.queries.ids) & set(second.queries.ids)
+
+
+def test_val_a_halves_are_disjoint_and_cover_val_a() -> None:
+    from deezer_apc.pipelines.level5_plus import val_a_halves
+    from tests.factories import make_split
+
+    split = make_split([[]] * 10, [[1]] * 10, parts=["A", "B"] * 5)
+    tune, choice = val_a_halves(split, seed=3)
+    a_ids = set(split.queries.ids[split.parts == "A"])
+    assert tune | choice == a_ids and not tune & choice
+    assert abs(len(tune) - len(choice)) <= 1
+    assert val_a_halves(split, seed=3) == (tune, choice)  # deterministic

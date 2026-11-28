@@ -12,9 +12,10 @@ What changes compared with level 3 (which trains on ~4,000 Val-A playlists):
    training matrix (validation + ranker-split seeds for validation, test seeds for the test).
 
 Leakage control: generators for validation and ranker-split pools are fitted on training playlists *minus*
-both splits; blend weights are tuned on Val-A; the ranker early-stops on Val-A (and the optional per-scenario
-choice is made there); everything is measured on Val-B. The test pool uses generators refitted on all
-training playlists.
+both splits; the ranker early-stops on Val-A; everything is measured on Val-B. Val-A is split in two halves
+(:func:`val_a_halves`): blend weights are tuned on the first, the optional per-scenario model choice is made
+on the second, which the blend never saw (otherwise the choice would favour the blend). The test pool uses
+generators refitted on all training playlists.
 
 Saved feature frames (``<cache_dir>/<profile>/level5/``): ``val_frame.parquet``, ``train_rows.parquet``,
 ``test_frame.parquet``, ``pop.npz`` (``val``, ``full`` training popularity) and ``artifacts.json``
@@ -60,7 +61,8 @@ from deezer_apc.validation.split import build_split, train_fingerprint
 log = get_logger(__name__)
 LEVEL, EXPERIMENT = 5, "5_ranker_plus"
 RANKER_SPLIT_DIR = "ranker_split"
-ARTIFACTS_FORMAT = 1
+ARTIFACTS_FORMAT = 2  # 2: blend weights tuned on half of Val-A
+CHOICE_SEED_OFFSET = 11
 
 
 class MissingArtifactsError(RuntimeError):
@@ -119,7 +121,7 @@ def run_level5(settings: Settings) -> Level5Result:
         art = load_artifacts(settings, frozen, ranker_split)
     else:
         log.info("level 5: reusing saved feature frames (only the ranker is retrained)")
-    holdout = set(frozen.split.queries.ids[frozen.split.parts == "A"])
+    holdout = val_a_halves(frozen.split, settings.seed)[1]
     stop = sample_training_rows(
         art.val_frame[(art.val_frame[PART] == "A").to_numpy()], settings.ranking.max_neg, settings.seed + 1
     )
@@ -165,6 +167,14 @@ def run_level5(settings: Settings) -> Level5Result:
         ]
     )
     return Level5Result(reports, chosen, importance, recall, check, frozen.split_id, text)
+
+
+def val_a_halves(split: ValidationSplit, seed: int) -> tuple[set, set]:
+    """Seeded halves of the Val-A playlists: ``(blend-tuning ids, per-scenario-choice ids)``."""
+    a_ids = split.queries.ids[split.parts == "A"]
+    order = np.random.default_rng(seed + CHOICE_SEED_OFFSET).permutation(len(a_ids))
+    half = len(a_ids) // 2
+    return set(a_ids[order[:half]]), set(a_ids[order[half:]])
 
 
 def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) -> ValidationSplit:
@@ -291,8 +301,14 @@ def _validation_frame(settings, dataset, split: ValidationSplit, ctx, gens, name
     recall = candidate_recall(pool, split.queries, split.n_hidden)
     frame = add_zscores(pool.frame, names)
     with timed(log, "tune blend weights on Val-A"):
+        tune_ids = val_a_halves(split, settings.seed)[0]
         weights = tune_weights(
-            frame, split.part("A"), names, settings.level2.weights, settings.tuning, settings.seed
+            frame,
+            split.select(pd.Index(split.queries.ids).isin(tune_ids)),
+            names,
+            settings.level2.weights,
+            settings.tuning,
+            settings.seed,
         )
     apply_blend(frame, weights)
     _features(settings, dataset, frame, split.queries, ctx, names)
