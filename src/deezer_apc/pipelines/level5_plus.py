@@ -17,6 +17,11 @@ both splits; the ranker early-stops on Val-A; everything is measured on Val-B. V
 on the second, which the blend never saw (otherwise the choice would favour the blend). The test pool uses
 generators refitted on all training playlists.
 
+SASRec features (``plus.sasrec_features``): a SASRec trained on training playlists *minus* validation and
+ranker split (otherwise the ranker's training rows would get an over-confident score) scores every row of the
+saved frames at run time: ``s_sasrec`` (dot product) and ``c_sasrec`` (cosine), both independent of the
+candidate pool. No frame rebuild; the model is saved as ``level5/sasrec_plus_<hash>.pt``.
+
 Saved feature frames (``<cache_dir>/<profile>/level5/``): ``val_frame.parquet``, ``train_rows.parquet``,
 ``test_frame.parquet``, ``pop.npz`` (``val``, ``full`` training popularity) and ``artifacts.json``
 (fingerprint, blend weights, generators, feature list, candidate recall). A later run whose generators,
@@ -121,17 +126,22 @@ def run_level5(settings: Settings) -> Level5Result:
         art = load_artifacts(settings, frozen, ranker_split)
     else:
         log.info("level 5: reusing saved feature frames (only the ranker is retrained)")
+    sasrec = SASRecPlus(settings, dataset, frozen, ranker_split) if settings.plus.sasrec_features else None
+    features = art.features
+    if sasrec is not None:
+        with timed(log, "SASRec features on the saved frames"):
+            sasrec.add(art.val_frame, frozen.split.queries)
+            sasrec.add(art.train_rows, ranker_split.queries)
+        features = [*features, *SASREC_COLUMNS]
     holdout = val_a_halves(frozen.split, settings.seed)[1]
     stop = sample_training_rows(
         art.val_frame[(art.val_frame[PART] == "A").to_numpy()], settings.ranking.max_neg, settings.seed + 1
     )
     with timed(log, "train rankers"):
-        models = rc.train_models(settings, art.train_rows, stop, art.features)
+        models = rc.train_models(settings, art.train_rows, stop, features)
     fallback = fill_order(art.pop_val, dataset.catalog)
-    reports, choice = rc.assess(
-        settings, art.val_frame, frozen.split, holdout, models, art.features, fallback
-    )
-    importance = lgbm.importance(models.lgbm[0], art.features, settings.ranking.importance_top)
+    reports, choice = rc.assess(settings, art.val_frame, frozen.split, holdout, models, features, fallback)
+    importance = lgbm.importance(models.lgbm[0], features, settings.ranking.importance_top)
     chosen = max(reports, key=lambda k: reports[k].score)
     log_experiment(
         settings.output.experiments_csv,
@@ -150,7 +160,9 @@ def run_level5(settings: Settings) -> Level5Result:
     gc.collect()
     with timed(log, "test: prediction + submission"):
         test_frame = cache.load_frame(settings.cache_dir / f"level{LEVEL}" / "test_frame.parquet")
-        rc.score(test_frame, models, art.features)
+        if sasrec is not None:
+            sasrec.add(test_frame, dataset.test)
+        rc.score(test_frame, models, features)
         column = rc.apply_choice(test_frame, chosen, choice)
         check = write_ranked(settings, test_frame, column, dataset, art.pop_full, LEVEL)
     text = "\n\n".join(
@@ -175,6 +187,43 @@ def val_a_halves(split: ValidationSplit, seed: int) -> tuple[set, set]:
     order = np.random.default_rng(seed + CHOICE_SEED_OFFSET).permutation(len(a_ids))
     half = len(a_ids) // 2
     return set(a_ids[order[:half]]), set(a_ids[order[half:]])
+
+
+SASREC_COLUMNS = ("s_sasrec", "c_sasrec")
+
+
+class SASRecPlus:
+    """SASRec trained without validation and ranker-split playlists; adds pool-independent scores."""
+
+    def __init__(
+        self, settings: Settings, dataset: Dataset, frozen: FrozenSplit, ranker_split: ValidationSplit
+    ):
+        from deezer_apc.pipelines.level4_sequence import fit_or_load
+
+        ids = np.concatenate([frozen.split.queries.ids, ranker_split.queries.ids])
+        train = dataset.train.select(~pd.Index(dataset.train.ids).isin(ids))
+        ranker_id = hashlib.md5("\n".join(ranker_split.queries.ids).encode("utf-8")).hexdigest()[:10]
+        meta = {"split_id": frozen.split_id, "ranker": ranker_id, "train": "minus val + ranker split"}
+        folder = settings.cache_dir / f"level{LEVEL}"
+        self.settings = settings
+        self.model = fit_or_load(settings, dataset, train, folder, "sasrec_plus", meta)
+
+    def add(self, frame: pd.DataFrame, queries: Playlists) -> None:
+        """Add ``s_sasrec`` and ``c_sasrec`` to every row of ``frame`` (rows of ``queries``' playlists)."""
+        s = self.settings.sequence
+        vectors, ok = self.model.playlist_vectors(queries, s.infer_batch)
+        rows = pd.Index(queries.ids).get_indexer(frame[PLAYLIST_ID].to_numpy())
+        if (rows < 0).any():
+            raise ValueError("frame contains playlists that are not in the queries")
+        dot, cos = self.model.score_pairs_with_cosine(
+            vectors, ok, rows, frame["item"].to_numpy(), s.score_chunk_rows
+        )
+        frame[SASREC_COLUMNS[0]], frame[SASREC_COLUMNS[1]] = dot, cos
+        log.info(
+            "SASRec level-5 features: %.1f%% of %s rows scored",
+            100 * float(np.isfinite(dot).mean()),
+            f"{len(frame):,}",
+        )
 
 
 def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) -> ValidationSplit:
@@ -202,7 +251,7 @@ def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) 
 def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit) -> dict:
     """What the saved feature frames depend on (ranker settings other than ``max_neg`` are excluded)."""
     s = settings.to_dict()
-    plus = {k: v for k, v in s["plus"].items() if k != "use_catboost"}
+    plus = {k: v for k, v in s["plus"].items() if k not in ("use_catboost", "sasrec_features")}
     return {
         "format": ARTIFACTS_FORMAT,
         "split_id": frozen.split_id,

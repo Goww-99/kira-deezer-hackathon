@@ -82,6 +82,7 @@ plus:                          # level 5 ("level 3+"): run --level 5
   transductive: true           # add the seeds of the scored playlists (validation / test) to the training matrix
   pair_max_rows: 50000         # pair features: at most this many neighbour playlists per query
   use_catboost: false          # CatBoost on millions of rows is slow on CPU
+  sasrec_features: false       # add SASRec scores (s_sasrec, c_sasrec) to the saved level-5 frames
 
 ranking:                       # level 3: trained on Val-A, early-stopped on a slice of Val-A, measured on Val-B
   max_neg: 150                 # random negatives per playlist for ranker training (all positives kept)

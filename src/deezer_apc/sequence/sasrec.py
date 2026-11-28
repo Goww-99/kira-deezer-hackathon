@@ -242,6 +242,22 @@ class SASRecModel:
             out[a : a + chunk] = block
         return out
 
+    def score_pairs_with_cosine(
+        self, vectors: np.ndarray, ok: np.ndarray, query_rows: np.ndarray, items: np.ndarray, chunk: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``(dot, cosine)`` per (query row, track) pair; NaN where out of vocabulary or no seed known.
+
+        Both are independent of the candidate pool (unlike within-playlist ranks), so they stay comparable
+        between full validation pools and sampled training rows.
+        """
+        dot = self.score_pairs(vectors, ok, query_rows, items, chunk)
+        emb_norm = np.linalg.norm(self.item_vectors(), axis=1)
+        vec_norm = np.linalg.norm(vectors, axis=1)
+        local = self.to_local[np.asarray(items, np.int64)]
+        denom = vec_norm[query_rows] * emb_norm[local]
+        cos = np.where(denom > 0, dot / np.where(denom > 0, denom, 1.0), np.nan).astype(np.float32)
+        return dot, cos
+
     def top_tracks(
         self, vectors: np.ndarray, ok: np.ndarray, queries: Playlists, k: int, batch: int
     ) -> np.ndarray:
