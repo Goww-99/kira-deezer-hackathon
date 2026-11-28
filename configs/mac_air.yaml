@@ -1,5 +1,5 @@
-# MacBook Air (Apple Silicon, 16 GB assumed). Branch Kartikeya_2: "Plan B" level 5 + level 6 ensemble.
-# Only differences from base.yaml are listed. For 8 GB see AIR_RUN.md.
+# MacBook Air (Apple Silicon, 16 GB). Branch Kartikeya_2: "Plan B" level 5 + level 6 ensemble.
+# Only differences from base.yaml are listed. Memory fallbacks: AIR_RUN.md section 4.
 data:
   duckdb_memory_limit: 6GB
 validation:

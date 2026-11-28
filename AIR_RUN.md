@@ -67,15 +67,29 @@ If short on time, run 3 alone gives a complete `submission_5`. Run 4 needs runs 
 
 Every run appends a line to `outputs/experiments.csv`.
 
-## 4. Memory (16 GB assumed)
+## 4. Memory (this Air: 16 GB, the preset is sized for it)
 
-- **Out of memory or heavy swapping:**
-  - `--set plus.chunk_playlists=1500`
-  - `--set candidates.ease_top=10000`
-  - `--set plus.ranker_playlists=10000`
-- **8 GB Air:** do not run levels 5/6 on the full data. Use `--config configs/laptop_tiny.yaml`, which runs
-  on a sample and only tests the code.
-- **Time short:** `--set plus.use_catboost=false` saves about 10 minutes in runs 3 and 4.
+**Before starting:**
+- Plug the Air in.
+- Close big apps (browsers with many tabs, etc.).
+- Keep `caffeinate -i` in front of every command.
+
+**Expected peaks (estimates):**
+- Step 3 (level 5), while the ranker split is built: about 10–12 GB.
+- EASE at 15k tracks: about 2.7 GB for roughly a minute.
+
+**If memory pressure turns red or swap grows in Activity Monitor during step 3:**
+1. Stop it with Ctrl+C. The validation and ranker splits are saved, so little is lost.
+2. Restart with smaller chunks:
+
+```bash
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml --set plus.chunk_playlists=1500
+```
+
+3. If it is still tight, also add `--set candidates.ease_top=10000`, and as a last resort
+   `--set plus.ranker_playlists=10000`.
+
+**Time short:** `--set plus.use_catboost=false` saves about 10 minutes in steps 3 and 4.
 
 ## 5. Report back
 
