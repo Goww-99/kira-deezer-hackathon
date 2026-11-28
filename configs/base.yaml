@@ -41,6 +41,8 @@ candidates:
   title_sim_power: 3.0         # title encoder: a similar title votes with weight similarity ** power
   artist_top: 50               # artist generator: most popular tracks kept per artist
   emb_recency_min: 0.5         # embedding kNN: weight of the first seed (last seed = 1) when order matters
+  rp3_alpha: 1.0               # RP3beta: seed -> playlist step damped by pop(seed) ** alpha
+  rp3_beta: 0.5                # RP3beta: arrival score divided by pop(track) ** beta
 
 level1:                        # baseline: z-scores of each generator, weighted sum per scenario
   generators: [pop, title, cooc]
@@ -68,6 +70,15 @@ tuning:
   level2_params: {}            # `tune --level 2`: same for level 2
   max_val_playlists: null      # tune on a fixed seeded subsample of the validation playlists (null = all)
   retune_weights: false        # false = reuse weights (level 2: from its last run); true = re-tune per variant
+
+plus:                          # level 5 ("level 3+"): run --level 5
+  generators: [pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3]
+  ranker_playlists: 40000      # extra test-like training playlists, used only to train the ranker
+  ranker_seed: 7               # seed of that split (disjoint from the validation split)
+  chunk_playlists: 5000        # ranker pools built and sampled this many playlists at a time (memory)
+  transductive: true           # add the seeds of the scored playlists (validation / test) to the training matrix
+  pair_max_rows: 50000         # pair features: at most this many neighbour playlists per query
+  use_catboost: false          # CatBoost on millions of rows is slow on CPU
 
 ranking:                       # level 3: trained on Val-A, early-stopped on a slice of Val-A, measured on Val-B
   max_neg: 150                 # random negatives per playlist for ranker training (all positives kept)

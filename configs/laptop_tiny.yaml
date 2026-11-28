@@ -11,6 +11,9 @@ candidates:
   ease_top: 3000
   emb_top: 100000
   title_model: null            # TF-IDF fallback (no model download)
+plus:
+  ranker_playlists: 2000
+  chunk_playlists: 1000
 ranking:
   max_neg: 50
   use_catboost: false

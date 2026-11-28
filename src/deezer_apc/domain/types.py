@@ -132,6 +132,22 @@ class Playlists:
         )
 
 
+def concat_playlists(parts: list[Playlists]) -> Playlists:
+    """Stack playlist tables (scenarios dropped): e.g. training playlists + the seeds of query playlists."""
+    lengths = np.concatenate([p.lengths for p in parts])
+    offsets = np.zeros(len(lengths) + 1, np.int64)
+    np.cumsum(lengths, out=offsets[1:])
+    return Playlists(
+        ids=np.concatenate([p.ids for p in parts]),
+        titles_raw=np.concatenate([p.titles_raw for p in parts]),
+        titles=np.concatenate([p.titles for p in parts]),
+        has_title=np.concatenate([p.has_title for p in parts]),
+        offsets=offsets,
+        items=np.concatenate([p.items for p in parts]).astype(np.int32),
+        n_raw_tracks=np.concatenate([p.n_raw_tracks for p in parts]),
+    )
+
+
 @dataclass(frozen=True, eq=False)
 class ValidationSplit:
     """Validation playlists cut like test playlists, with the tracks to predict.

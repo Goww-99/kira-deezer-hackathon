@@ -185,3 +185,28 @@ def test_level4_end_to_end(synthetic_config) -> None:
     assert pd.read_csv(settings.output.experiments_csv, dtype=str).iloc[-1]["level"] == "4"
     again = run_level4(settings)  # second run loads the saved model instead of retraining
     assert again.submission.rows == 50 * 36
+
+
+def test_level5_end_to_end(synthetic_config) -> None:
+    from deezer_apc.pipelines.level5_plus import get_ranker_split, run_level5
+
+    settings = load_settings(
+        synthetic_config,
+        [
+            "plus.ranker_playlists=150",
+            "plus.chunk_playlists=60",
+            "tuning.rounds=1",
+            "tuning.grid=[0.0, 1.0]",
+            "ranking.lgbm_n_estimators=60",
+        ],
+    )
+    result = run_level5(settings)
+    assert {"blend", "LightGBM"} <= set(result.reports)
+    assert "rp3" in result.candidate_recall.columns
+    assert result.submission.rows == 50 * 36
+    assert {"co_max", "co_last", "lift_max"} & set(result.importance.index)
+    dataset = load_dataset(settings)
+    frozen = get_split(settings, dataset)
+    ranker = get_ranker_split(settings, dataset, frozen)  # reloaded, not rebuilt
+    assert len(ranker) == 150 and not set(ranker.queries.ids) & set(frozen.split.queries.ids)
+    assert pd.read_csv(settings.output.experiments_csv, dtype=str).iloc[-1]["level"] == "5"

@@ -29,6 +29,20 @@ brew install libomp                    # needed later by LightGBM (level 3); har
 pytest -q                              # must be all green before any run
 ```
 
+**macOS: LightGBM + PyTorch in one process (needed for levels 3–5).** With the `rank` and `seq` / `text`
+extras, LightGBM can segfault when PyTorch was imported first (two OpenMP runtimes: LightGBM looks for Homebrew's
+`libomp`, PyTorch ships its own). Levels 3–5 import both (the title encoder loads PyTorch, the ranker LightGBM).
+Fix found on the run machine (redo it after reinstalling torch):
+
+```bash
+brew install libomp
+TL=.venv/lib/python3.13/site-packages/torch/lib/libomp.dylib   # adjust python3.x to your venv
+cp -p $TL $TL.torch-original
+ln -sf /opt/homebrew/opt/libomp/lib/libomp.dylib $TL
+```
+
+Check: `python -c "import torch, lightgbm; print('ok')"` and `pytest -q` both pass.
+
 **Data.** The raw data must be in `data/raw/` inside the repo (git-ignored):
 
 ```bash
@@ -218,6 +232,28 @@ Check:
 3. `SASRec features (val): xx% of candidate rows scored` (out-of-vocabulary tracks are NaN).
 4. Val-B comparison as in level 3; compare the chosen score with the `3_ranker` row in `outputs/experiments.csv`.
    Submit `submission_4` only if it beats level 3.
+
+### Level 5 — "level 3+" (ready; independent of levels 2-4)
+
+```bash
+time caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml
+```
+or `notebooks/5_plus.ipynb`. The big push for the leaderboard: the ranker trains on **30,000 extra
+test-like playlists** (`plus.ranker_playlists`, a second frozen split disjoint from validation, saved in
+`data/cache/mac_m4pro/ranker_split/`) instead of ~4,000 Val-A playlists, with new **pair features**
+(co-occurrence of each candidate with each seed), the **RP3beta** generator, and the seeds of the scored
+playlists added to the training matrix. It builds its own pools: validation 10k, ranker split 30k (in chunks
+of 5,000, sampled right away), test 7k. Expected on the M4 Pro: roughly 1.5–2.5 h (candidate building is
+~60% of it; logs show progress per chunk), peak RAM ~12–16 GB. If memory gets tight:
+`--set plus.chunk_playlists=2500`; if time is short: `--set plus.ranker_playlists=15000`.
+
+Check:
+1. `ranker split <id>: 30,000 playlists` (first run) and `ranker rows: ... train, ... early-stopping`.
+2. Candidate recall has an `rp3` column; POOL at least level 2's (0.181 / 0.348 / 0.370 / 0.379 / 0.407 / 0.533).
+3. Val-B comparison `blend` vs `LightGBM`: report both per scenario and compare with level 2 (0.1671) and
+   level 3 in `outputs/experiments.csv`.
+4. Feature importance: are `co_*`, `lift_*`, `same_album_last` in the top 25?
+5. Submission OK (350,000 rows). Do not upload: the team decides by Val-B.
 
 Later levels: none planned (M7 = documentation).
 

@@ -74,6 +74,8 @@ class CandidateSettings:
     title_sim_power: float = 3.0
     artist_top: int = 50
     emb_recency_min: float = 0.5
+    rp3_alpha: float = 1.0
+    rp3_beta: float = 0.5
 
 
 def _level1_weights() -> dict[str, dict[str, float]]:
@@ -126,6 +128,28 @@ class Level2Settings:
     weights: dict[str, dict[str, float]] = field(default_factory=_level2_weights)
     tune_weights: bool = True
     save_pools: bool = True
+
+
+def _plus_generators() -> list[str]:
+    return _level2_generators() + ["rp3"]
+
+
+@dataclass(frozen=True)
+class PlusSettings:
+    """Level 5 ("level 3+"): ranker trained on an extra test-like split, pair features, RP3beta, query seeds.
+
+    ``ranker_playlists`` training playlists (disjoint from validation, seed ``ranker_seed``) are cut like the
+    test and used only to train the ranker; their pools are built ``chunk_playlists`` at a time and sampled
+    (positives + ``ranking.max_neg`` negatives) immediately to bound memory.
+    """
+
+    generators: list[str] = field(default_factory=_plus_generators)
+    ranker_playlists: int = 40_000
+    ranker_seed: int = 7
+    chunk_playlists: int = 5_000
+    transductive: bool = True
+    pair_max_rows: int = 50_000
+    use_catboost: bool = False
 
 
 @dataclass(frozen=True)
@@ -212,6 +236,7 @@ class Settings:
     level1: Level1Settings = field(default_factory=Level1Settings)
     level2: Level2Settings = field(default_factory=Level2Settings)
     tuning: TuningSettings = field(default_factory=TuningSettings)
+    plus: PlusSettings = field(default_factory=PlusSettings)
     ranking: RankingSettings = field(default_factory=RankingSettings)
     sequence: SequenceSettings = field(default_factory=SequenceSettings)
     output: OutputSettings = field(default_factory=OutputSettings)

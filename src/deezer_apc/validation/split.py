@@ -47,18 +47,22 @@ def train_fingerprint(train: Playlists) -> str:
     return digest.hexdigest()
 
 
-def build_split(train: Playlists, settings: ValidationSettings) -> ValidationSplit:
+def build_split(
+    train: Playlists, settings: ValidationSettings, exclude: np.ndarray | None = None
+) -> ValidationSplit:
     """Cut ``settings.n_val`` training playlists like the test (see module docstring).
 
     Args:
         train: complete training playlists (internal indices).
         settings: ``n_val`` and ``seed``.
+        exclude: optional (n_train,) bool mask of playlists that must not be used (e.g. the validation
+            playlists when cutting the extra ranker-training split).
 
     Returns:
         The split; ``queries.ids`` are training playlist ids, rows grouped by scenario.
     """
     rng = np.random.default_rng(settings.seed)
-    available = np.ones(len(train), bool)
+    available = np.ones(len(train), bool) if exclude is None else ~np.asarray(exclude, bool)
     lengths = train.lengths
     chosen: dict[ScenarioSpec, np.ndarray] = {}
     for spec, target in sorted(allocate(settings.n_val).items(), key=lambda kv: -kv[0].n_seeds):

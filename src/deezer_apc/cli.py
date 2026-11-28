@@ -18,6 +18,7 @@ from deezer_apc.pipelines.level1_baseline import run_level1
 from deezer_apc.pipelines.level2_ensemble import run_level2
 from deezer_apc.pipelines.level3_ranker import MissingPoolsError, run_level3
 from deezer_apc.pipelines.level4_sequence import run_level4
+from deezer_apc.pipelines.level5_plus import run_level5
 from deezer_apc.pipelines.submission_check import build_split_command, check_submission_file
 from deezer_apc.pipelines.tuning import run_tuning
 from deezer_apc.submission.writer import SubmissionError
@@ -52,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     bs = with_config(sub.add_parser("build-split", help="build and freeze the validation split"))
     bs.add_argument("--rebuild", action="store_true", help="replace the frozen split (team agreement only!)")
     run = with_config(sub.add_parser("run", help="run a level end to end and write a submission"))
-    run.add_argument("--level", type=int, choices=[1, 2, 3, 4], required=True)
+    run.add_argument("--level", type=int, choices=[1, 2, 3, 4, 5], required=True)
     tune = with_config(sub.add_parser("tune", help="try tuning.level<N>_params one at a time (no CSV)"))
     tune.add_argument("--level", type=int, choices=[1, 2], required=True)
     check = with_config(sub.add_parser("check-submission", help="validate a submission CSV"))
@@ -100,8 +101,8 @@ def _dispatch(args: argparse.Namespace, settings: Settings) -> int:
     if args.command == "run" and args.level in (1, 2):
         print((run_level1 if args.level == 1 else run_level2)(settings).text)
         return 0
-    if args.command == "run" and args.level in (3, 4):
-        print((run_level3 if args.level == 3 else run_level4)(settings).text)
+    if args.command == "run" and args.level in (3, 4, 5):
+        print({3: run_level3, 4: run_level4, 5: run_level5}[args.level](settings).text)
         return 0
     if args.command == "tune":
         print(run_tuning(settings, args.level).text)

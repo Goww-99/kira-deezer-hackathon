@@ -63,6 +63,7 @@ GENERATOR_SETTINGS: dict[str, tuple[str, ...]] = {
     "emb": ("emb_top", "emb_recency_min"),
     "audio": ("emb_top", "emb_recency_min"),
     "artist": ("artist_top",),
+    "rp3": ("rp3_alpha", "rp3_beta", "knn_max_rows"),
 }
 """Candidate settings each generator depends on (unknown generators depend on all of them)."""
 
