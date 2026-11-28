@@ -297,23 +297,32 @@ Report the table and the "model behind each row" list. To keep the winner(s): se
 `--set ranking....`) and re-run the level (`run --level 3` ~3 min; `run --level 5` reuses the saved features).
 No submission is written by `tune`.
 
-### Level 5 + SASRec features (ready; only if tune 4 shows SASRec helps)
+### Level 5 + SASRec features — NEXT RUN on the M4 Pro (tune 4: epochs=10 won, +0.0029)
+
+The preset now has `sequence.epochs: 10` and `plus.sasrec_features: true`, so no `--set` is needed:
 
 ```bash
-caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml   --set plus.sasrec_features=true [--set sequence.epochs=<tune-4 winner>]
+git pull
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml
 ```
 
 - **No rebuild.** It reuses the saved level-5 frames and adds two SASRec scores (`s_sasrec`, `c_sasrec`) to
   every row.
 - **No leakage.** This SASRec is trained without the validation **and** without the 30k ranker playlists,
   saved as `level5/sasrec_plus_<hash>.pt`.
-- **Time:** SASRec training (~3.5 min per epoch) + ~15 min of ranker training.
-- **Report:** the Val-B table against level 5's 0.1937 (0.1938 with lambdarank).
-- **Keep it** only if it beats level 5 by more than about +0.002. Then pass the same `--set` to level 6.
+- **Time:** SASRec training, 10 epochs at ~3.4 min = ~35 min (log `SASRec epoch k/10`), + ~15 min of ranker
+  training. About 50–60 min in total; peak RAM ~10 GB.
+- **Check:** log line `SASRec level-5 features: xx.x% of ... rows scored` (expect well above 50%), and LightGBM
+  best iteration well above 1 (lambdarank).
+- **Report:** the Val-B table against level 5's 0.1937 (0.1938 with lambdarank), and where `s_sasrec` /
+  `c_sasrec` appear in the feature importance.
+- **Keep it** (upload `submission_5`) only if it beats 0.1937 by more than about +0.002. Otherwise
+  `submission_level5.csv` stays the best file; no rerun needed.
 
-### Level 6 — ensemble of level 3 + level 5 (ready; on branch `Kartikeya_2`, after tune 5)
+### Level 6 — not needed on the M4 Pro any more
 
-Run order on the M4 Pro from now on: **tune 5 → level 6 → tune 4** (tune 4 last: SASRec added only +0.0002).
+On the MacBook Air the level 3 + level 5 ensemble gave level 3 a weight of 0 (0.1824 vs 0.1924), so it adds
+nothing. Branch `Kartikeya_2` is now the Air's own build. The old instructions below are kept for reference only.
 
 ```bash
 git fetch && git checkout Kartikeya_2 && git pull

@@ -24,9 +24,7 @@ tuning:
     ranking.lgbm_bag: [3]
     ranking.catboost_depth: [8]
   level4_params:               # python -m deezer_apc tune --level 4 (after level 2; SASRec retrained per variant)
-    sequence.epochs: [6, 10]               # loss was still falling steeply after 3 epochs (6.82 -> 4.37)
-    sequence.target: [next]
-    sequence.dim: [256]
+    sequence.epochs: [14]                  # tune 4: 10 best (loss 2.78, flattening); dim 256 / target next no gain
   level5_params:               # python -m deezer_apc tune --level 5 (after run --level 5)
     ranking.lgbm_objective: [rank_xendcg]  # tune 3 winner on level 3 (+0.0007), fails at level 5
     ranking.per_scenario: [false]
@@ -37,6 +35,7 @@ tuning:
 plus:
   ranker_playlists: 30000      # ~45 min of extra candidate building on the M4 Pro
   use_catboost: true           # levels 3-4: CatBoost / average beat LightGBM alone (~10 min on ~4M rows)
+  sasrec_features: true        # tune 4 (+0.0029 at level 4): SASRec scores added to the saved level-5 frames
 ranking:
   max_neg: 100                 # tune 3: 200 / 300 were worse
   lgbm_objective: lambdarank   # tune 5: rank_xendcg stalls at iteration 1 on level-5 rows (LightGBM 0.1731 vs 0.1932)
@@ -46,6 +45,6 @@ ranking:
   catboost_iterations: 1000
 sequence:
   device: mps                  # Apple GPU (falls back to CPU automatically if MPS is unavailable)
-  epochs: 3
+  epochs: 10                   # tune 4: 0.1847 vs 0.1818 (3 epochs); SASRec alone 0.050 -> 0.111; ~3.4 min/epoch
   batch_size: 512
   max_hours: 1.5
