@@ -166,6 +166,7 @@ class TuningSettings:
     level1_params: dict[str, list[Any]] = field(default_factory=dict)  # validated by the target setting
     level2_params: dict[str, list[Any]] = field(default_factory=dict)
     level3_params: dict[str, list[Any]] = field(default_factory=dict)
+    level4_params: dict[str, list[Any]] = field(default_factory=dict)
     level5_params: dict[str, list[Any]] = field(default_factory=dict)
     max_val_playlists: int | None = None
     retune_weights: bool = False

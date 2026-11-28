@@ -181,7 +181,7 @@ def test_level4_end_to_end(synthetic_config) -> None:
     result = run_level4(settings)
     assert "SASRec sanity check" in result.text and "SASRec alone" in result.text
     assert result.submission.rows == 50 * 36
-    assert (settings.cache_dir / "level4" / "sasrec.pt").exists()
+    assert len(list((settings.cache_dir / "level4").glob("sasrec_*.pt"))) == 1  # one file per configuration
     assert pd.read_csv(settings.output.experiments_csv, dtype=str).iloc[-1]["level"] == "4"
     again = run_level4(settings)  # second run loads the saved model instead of retraining
     assert again.submission.rows == 50 * 36
@@ -264,3 +264,28 @@ def test_level5_reuses_artifacts_and_tune5(synthetic_config) -> None:
     assert set(out.reports) == {"current settings", "ranking.lgbm_num_leaves=7"}
     with pytest.raises(Exception, match="max_neg"):
         variants(load_settings(synthetic_config, ["tuning.level5_params={ranking.max_neg: [10]}"]), 5)
+
+
+def test_tune4(synthetic_config) -> None:
+    pytest.importorskip("torch")
+    from deezer_apc.pipelines.level2_ensemble import run_level2
+    from deezer_apc.pipelines.tuning import run_tuning, variants
+
+    fast = [
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "ranking.use_catboost=false",
+        "sequence.epochs=1",
+        "sequence.dim=16",
+        "sequence.min_count=2",
+    ]
+    run_level2(load_settings(synthetic_config, fast))
+    tuned = load_settings(synthetic_config, [*fast, "tuning.level4_params={sequence.target: [next]}"])
+    assert [v[0] for v in variants(tuned, 4)] == ["current settings", "sequence.target=next"]
+    out = run_tuning(tuned, 4)
+    assert set(out.reports) == {"current settings", "sequence.target=next"}
+    assert "SASRec alone" in out.text
+    assert len(list((tuned.cache_dir / "level4").glob("sasrec_*.pt"))) == 2  # both configurations kept
+    with pytest.raises(Exception, match="cannot be tuned"):
+        variants(load_settings(synthetic_config, ["tuning.level4_params={candidates.cooc_a: [1.0]}"]), 4)

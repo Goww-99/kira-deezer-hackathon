@@ -259,6 +259,22 @@ Check:
 `run --level 5` that only changes `ranking.*` settings reuses them and just retrains the ranker (minutes);
 changing generators / candidate / plus settings rebuilds them automatically.
 
+### Tune 4 — SASRec settings (ready; after level 2)
+
+```bash
+time caffeinate -i python -m deezer_apc tune --level 4 --config configs/mac_m4pro.yaml
+```
+
+The level-4 report showed SASRec under-trained (loss 6.82 -> 5.35 -> 4.37 over 3 epochs, still falling). Tries
+each value of `tuning.level4_params` one at a time: `epochs` 6 / 10, `target` next, `dim` 256. Per variant
+SASRec is trained on MPS (~3.5 min per epoch at dim 128; dim 256 is slower), its features are added to the
+level-3 features (computed once) and the rankers are retrained; scored on the **full** Val-B (comparable with
+level 4 = 0.1821). Every trained SASRec is kept (`level4/sasrec_<hash>.pt`); the current settings reuse your
+existing 3-epoch model. Expected: ~1.5–2 h in total (epochs 10 alone ~35 min).
+
+Report the table and the "model behind each row; SASRec alone" list. If a variant wins clearly (> +0.002),
+set it in the preset and `run --level 4` (reuses that model: ~5 min) for its submission.
+
 ### Tune 3 and tune 5 — ranker settings (ready)
 
 ```bash
@@ -273,6 +289,9 @@ time): `max_neg` 200 / 300 (level 3 only), `lgbm_num_leaves` 127 / 255, `lgbm_le
 Features are computed (level 3) or loaded (level 5) once; CatBoost is reused when a variant does not touch it.
 Scores are on the **full** Val-B, so they are directly comparable with the level runs. Expected: tune 3
 ~1–3 min per variant (~20–30 min), tune 5 ~5–10 min per variant (LightGBM on millions of rows).
+
+Level 5 now trains CatBoost too on the Mac (`plus.use_catboost: true`; in levels 3-4 CatBoost and the
+average beat LightGBM alone), ~10 min more; the level-5 grid adds CatBoost depth 8 / 2,000 iterations.
 
 Report the table and the "model behind each row" list. To keep the winner(s): set them in the preset (or pass
 `--set ranking....`) and re-run the level (`run --level 3` ~3 min; `run --level 5` reuses the saved features).

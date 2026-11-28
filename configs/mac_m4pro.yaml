@@ -27,15 +27,21 @@ tuning:
     ranking.lgbm_objective: [rank_xendcg]
     ranking.lgbm_bag: [3]
     ranking.per_scenario: [true]
+  level4_params:               # python -m deezer_apc tune --level 4 (after level 2; SASRec retrained per variant)
+    sequence.epochs: [6, 10]               # loss was still falling steeply after 3 epochs (6.82 -> 4.37)
+    sequence.target: [next]
+    sequence.dim: [256]
   level5_params:               # python -m deezer_apc tune --level 5 (after run --level 5)
     ranking.lgbm_num_leaves: [127, 255]
-    ranking.lgbm_learning_rate: [0.03]
     ranking.lgbm_min_child_samples: [20, 100]
     ranking.lgbm_objective: [rank_xendcg]
     ranking.lgbm_bag: [3]
+    ranking.catboost_depth: [8]
+    ranking.catboost_iterations: [2000]
     ranking.per_scenario: [true]
 plus:
   ranker_playlists: 30000      # ~45 min of extra candidate building on the M4 Pro
+  use_catboost: true           # levels 3-4: CatBoost / average beat LightGBM alone (~10 min on ~4M rows)
 ranking:
   max_neg: 100
   use_catboost: true           # disable (--set ranking.use_catboost=false) if training takes > 20 min

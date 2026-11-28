@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = with_config(sub.add_parser("run", help="run a level end to end and write a submission"))
     run.add_argument("--level", type=int, choices=[1, 2, 3, 4, 5], required=True)
     tune = with_config(sub.add_parser("tune", help="try tuning.level<N>_params one at a time (no CSV)"))
-    tune.add_argument("--level", type=int, choices=[1, 2, 3, 5], required=True)
+    tune.add_argument("--level", type=int, choices=[1, 2, 3, 4, 5], required=True)
     check = with_config(sub.add_parser("check-submission", help="validate a submission CSV"))
     check.add_argument("path")
     ev = with_config(sub.add_parser("evaluate", help="score predictions on the validation split"))

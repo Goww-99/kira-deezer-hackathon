@@ -61,6 +61,7 @@ python -m deezer_apc run --level 1 --config configs/mac_m4pro.yaml              
 python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml             # try tuning.level1_params
 python -m deezer_apc tune --level 2 --config configs/mac_m4pro.yaml             # try tuning.level2_params
 python -m deezer_apc tune --level 3 --config configs/mac_m4pro.yaml             # ranker settings (after level 2)
+python -m deezer_apc tune --level 4 --config configs/mac_m4pro.yaml             # SASRec settings (after level 2)
 python -m deezer_apc tune --level 5 --config configs/mac_m4pro.yaml             # ranker settings (after level 5)
 python -m deezer_apc run --level 2 --config configs/mac_m4pro.yaml              # M4
 python -m deezer_apc run --level 3 --config configs/mac_m4pro.yaml              # M5 (after level 2)

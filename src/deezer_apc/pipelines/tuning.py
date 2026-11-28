@@ -78,6 +78,8 @@ class TuningResult:
 
 RANKER_LEVELS = (3, 5)
 RANKER_SECTIONS = ("ranking.",)
+SEQUENCE_LEVEL = 4
+SEQUENCE_SECTIONS = ("sequence.", "ranking.")
 
 
 def params_for(settings: Settings, level: int) -> dict[str, list]:
@@ -88,7 +90,10 @@ def params_for(settings: Settings, level: int) -> dict[str, list]:
 def variants(settings: Settings, level: int) -> list[tuple[str, list[str]]]:
     """``[(label, overrides)]``: the current settings first, then one change at a time."""
     out = [(BASELINE, [])]
-    allowed = RANKER_SECTIONS if level in RANKER_LEVELS else TUNABLE_SECTIONS
+    if level == SEQUENCE_LEVEL:
+        allowed = SEQUENCE_SECTIONS
+    else:
+        allowed = RANKER_SECTIONS if level in RANKER_LEVELS else TUNABLE_SECTIONS
     for key, values in params_for(settings, level).items():
         if not key.startswith(allowed) or (level == 5 and key == "ranking.max_neg"):
             raise ConfigError(
@@ -117,6 +122,8 @@ def run_tuning(settings: Settings, level: int) -> TuningResult:
     """Score every variant of the level's grid on Val-B (validation only, no submission)."""
     if level in RANKER_LEVELS:
         return run_ranker_tuning(settings, level)
+    if level == SEQUENCE_LEVEL:
+        return run_sequence_tuning(settings)
     spec_of = {1: level1_spec, 2: level2_spec}[level]
     dataset = load_dataset(settings)
     frozen = get_split(settings, dataset)
@@ -290,5 +297,65 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
         f"model behind each row:\n{lines}\n\n"
         f"best: {top}. To keep it, put it in your preset YAML, then `run --level {level}` "
         + ("(reuses the saved features: minutes)." if level == 5 else "(~3 min).")
+    )
+    return TuningResult(ranked, text)
+
+
+def run_sequence_tuning(settings: Settings) -> TuningResult:
+    """``tune --level 4``: one SASRec configuration per variant, scored through the level-3 rankers on Val-B.
+
+    The level-3 features of the level-2 validation pool are computed once. Per variant: SASRec is trained (or
+    loaded: one saved file per configuration, so the final ``run --level 4`` reuses the winner), its features
+    are added to a copy of the frame and the rankers are retrained. Each row reports the best of blend /
+    LightGBM / CatBoost / average on the full Val-B; "SASRec alone" (its own top 50) is listed below.
+    """
+    from deezer_apc.features.ranker_features import feature_columns
+    from deezer_apc.pipelines import ranker_common as rc
+    from deezer_apc.pipelines.level3_ranker import SOURCE_LEVEL, check_pools, holdout_rows, ranker_data
+    from deezer_apc.pipelines.level4_sequence import SASRecFeatures
+
+    dataset = load_dataset(settings)
+    frozen = get_split(settings, dataset)
+    split = frozen.split
+    source = settings.cache_dir / f"level{SOURCE_LEVEL}"
+    generators = check_pools(source, frozen.split_id)
+    pop_val = np.bincount(training_without(dataset, split).items, minlength=dataset.catalog.n_items)
+    base = ranker_data(settings, dataset, split, generators, pop_val, source).frame
+    fallback = fill_order(pop_val, dataset.catalog)
+    reports: dict[str, ScoreReport] = {}
+    notes: dict[str, str] = {}
+    for label, overrides in variants(settings, SEQUENCE_LEVEL):
+        variant = with_overrides(settings, overrides)
+        variant = replace(variant, sequence=replace(variant.sequence, refit_full=False))  # no test model here
+        with timed(log, f"tune level 4: {label}"):
+            sasrec = SASRecFeatures()
+            sasrec.prepare(variant, dataset, split)
+            frame = base.copy()
+            sasrec.add(frame, split.queries, "val")
+            features = feature_columns(frame)
+            train, stop, holdout = holdout_rows(variant, frame, split)
+            models = rc.train_models(variant, train, stop, features)
+            by_label, _ = rc.assess(variant, frame, split, holdout, models, features, fallback)
+            del frame
+        best = max(by_label, key=lambda k: by_label[k].score)
+        reports[label] = by_label[best]
+        notes[label] = f"{best}; SASRec alone {sasrec.sanity.score:.4f}"
+        log_experiment(
+            settings.output.experiments_csv,
+            level=SEQUENCE_LEVEL,
+            experiment=f"tune4:{label}",
+            profile=settings.profile,
+            split_id=frozen.split_id,
+            report=by_label[best],
+            notes=f"best model={best}; SASRec alone={sasrec.sanity.score:.4f}",
+        )
+    ranked = dict(sorted(reports.items(), key=lambda kv: -kv[1].score))
+    top = next(iter(ranked))
+    lines = "\n".join(f"  {k}: {notes[k]}" for k in ranked)
+    text = (
+        f"Tuning level 4 (SASRec) on Val-B ({len(ranked)} variants, full Val-B), best first "
+        f"(each row = best ranker with that SASRec):\n{compare_reports(ranked)}\n\n"
+        f"model behind each row; SASRec alone (Val-B):\n{lines}\n\n"
+        f"best: {top}. To keep it, put it in your preset YAML, then `run --level 4` (reuses that SASRec)."
     )
     return TuningResult(ranked, text)

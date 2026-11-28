@@ -2,7 +2,8 @@
 
 Steps:
 1. SASRec is trained on the training playlists *without* the validation playlists (or loaded from
-   ``<cache_dir>/<profile>/level4/sasrec.pt`` when settings and split match, e.g. after a previous run).
+   ``<cache_dir>/<profile>/level4/sasrec_<settings hash>.pt`` when settings and split match, e.g. after
+   a previous run or ``tune --level 4``).
 2. Sanity check on Val-B: SASRec alone (its own top 50 over the vocabulary) against popularity; on seeded
    scenarios it should clearly beat popularity, otherwise train longer before trusting it.
 3. Every candidate of the level-2 pools gets ``s_sasrec`` (dot product of the playlist state and the track
@@ -15,13 +16,18 @@ Keep ``submission_4`` only if its Val-B beats level 3 (see ``outputs/experiments
 
 from __future__ import annotations
 
+import hashlib
+import json
+from dataclasses import asdict
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
 from deezer_apc.config import Settings
 from deezer_apc.domain.grouping import within_group_rank
 from deezer_apc.domain.types import ITEM, N_RECOMMENDATIONS, PLAYLIST_ID, Playlists, ValidationSplit
-from deezer_apc.evaluation.metrics import evaluate_predictions
+from deezer_apc.evaluation.metrics import ScoreReport, evaluate_predictions
 from deezer_apc.evaluation.reports import compare_reports
 from deezer_apc.logging_utils import get_logger, timed
 from deezer_apc.pipelines.common import fill_order, get_split, training_without
@@ -40,6 +46,7 @@ class SASRecFeatures:
     def __init__(self) -> None:
         self.models: dict[str, SASRecModel] = {}
         self.settings: Settings | None = None
+        self.sanity: ScoreReport | None = None
 
     def prepare(self, settings: Settings, dataset, split: ValidationSplit) -> list[str]:
         """Train or load the model(s) and run the Val-B sanity check; returns report lines."""
@@ -48,20 +55,22 @@ class SASRecFeatures:
         folder = settings.cache_dir / f"level{LEVEL}"
         train_val = training_without(dataset, split)
         self.models["val"] = _fit_or_load(
-            settings, dataset, train_val, folder / "sasrec.pt", {"split_id": frozen.split_id, "train": "val"}
+            settings, dataset, train_val, folder, "sasrec", {"split_id": frozen.split_id, "train": "val"}
         )
         if settings.sequence.refit_full:
             self.models["test"] = _fit_or_load(
                 settings,
                 dataset,
                 dataset.train,
-                folder / "sasrec_full.pt",
+                folder,
+                "sasrec_full",
                 {"split_id": frozen.split_id, "train": "all"},
             )
         else:
             self.models["test"] = self.models["val"]
         with timed(log, "SASRec sanity check on Val-B"):
-            return [_sanity(self.models["val"], settings, dataset, split, train_val)]
+            text, self.sanity = _sanity(self.models["val"], settings, dataset, split, train_val)
+        return [text]
 
     def add(self, frame: pd.DataFrame, queries: Playlists, split_kind: str) -> None:
         """Add the SASRec score and within-playlist rank to every candidate row."""
@@ -77,11 +86,21 @@ class SASRecFeatures:
         log.info("SASRec features (%s): %.1f%% of candidate rows scored", split_kind, 100 * coverage)
 
 
-def _fit_or_load(settings, dataset, train: Playlists, path, meta: dict) -> SASRecModel:
+def model_path(folder: Path, stem: str, settings: Settings) -> Path:
+    """One file per SASRec configuration (``<stem>_<hash>.pt``), so tuned variants are kept side by side."""
+    seq = {k: v for k, v in asdict(settings.sequence).items() if k != "device"}
+    digest = hashlib.md5(json.dumps(seq, sort_keys=True).encode("utf-8")).hexdigest()[:8]
+    return folder / f"{stem}_{digest}.pt"
+
+
+def _fit_or_load(settings, dataset, train: Playlists, folder: Path, stem: str, meta: dict) -> SASRecModel:
+    """Load a matching saved model (per-configuration or legacy ``<stem>.pt`` file), else train + save."""
     n_items = dataset.catalog.n_items
-    model = SASRecModel.load(path, settings.sequence, n_items, meta)
-    if model is not None:
-        return model
+    path = model_path(folder, stem, settings)
+    for candidate in (path, folder / f"{stem}.pt"):
+        model = SASRecModel.load(candidate, settings.sequence, n_items, meta)
+        if model is not None:
+            return model
     vocab = build_vocabulary(train, n_items, settings.sequence)
     with timed(log, f"train SASRec ({meta['train']} training playlists)"):
         model = SASRecModel(vocab, n_items, settings.sequence, settings.seed).fit(train)
@@ -89,7 +108,9 @@ def _fit_or_load(settings, dataset, train: Playlists, path, meta: dict) -> SASRe
     return model
 
 
-def _sanity(model: SASRecModel, settings: Settings, dataset, split: ValidationSplit, train: Playlists) -> str:
+def _sanity(
+    model: SASRecModel, settings: Settings, dataset, split: ValidationSplit, train: Playlists
+) -> tuple[str, ScoreReport]:
     """Val-B score of SASRec alone vs popularity (both filled to 50 with popular tracks)."""
     measure = split.parts == "B"
     val_b = split.select(measure)
@@ -103,9 +124,8 @@ def _sanity(model: SASRecModel, settings: Settings, dataset, split: ValidationSp
         ),
         "SASRec alone": evaluate_predictions(fill_predictions(top, val_b.queries, fallback), val_b),
     }
-    return "SASRec sanity check on Val-B (should beat popularity on seeded scenarios):\n" + compare_reports(
-        reports
-    )
+    title = "SASRec sanity check on Val-B (should beat popularity on seeded scenarios):"
+    return f"{title}\n{compare_reports(reports)}", reports["SASRec alone"]
 
 
 def run_level4(settings: Settings) -> Level3Result:

@@ -69,6 +69,7 @@ tuning:
   level1_params: {}            # `tune --level 1`: {dotted.setting: [values]}, tried one at a time
   level2_params: {}            # `tune --level 2`: same for level 2
   level3_params: {}            # `tune --level 3`: ranking.* only (rankers retrained on saved features)
+  level4_params: {}            # `tune --level 4`: sequence.* / ranking.* (SASRec retrained per variant)
   level5_params: {}            # `tune --level 5`: ranking.* except max_neg (needs a `run --level 5` first)
   max_val_playlists: null      # tune on a fixed seeded subsample of the validation playlists (null = all)
   retune_weights: false        # false = reuse weights (level 2: from its last run); true = re-tune per variant
