@@ -1,0 +1,60 @@
+# Every default setting, documented. Presets (mac_m4pro, laptop_tiny, colab_gpu) override only what differs.
+# Override any key on the command line:  --set candidates.n_cand=100
+# Unknown keys are rejected, so a typo fails loudly instead of being ignored.
+
+seed: 42                       # global seed; every random step derives from config seeds
+
+data:
+  raw_dir: data/raw            # folder given to download-datasets.py --output
+  cache_dir: data/cache        # artefacts go to <cache_dir>/<profile>/
+  train_sample: null           # cap on training playlists (null = all); sampled in DuckDB by hash(playlist_id)
+  use_audio: true              # load audio embeddings if the folder exists
+  min_playlist_tracks: 2       # training playlists with fewer known tracks are dropped
+
+validation:
+  n_val: 20000                 # held-out training playlists (alternating Val-A / Val-B)
+  seed: 42                     # seed of the frozen split (never change mid-event)
+
+candidates:
+  n_cand: 150                  # candidates kept per generator per playlist
+  n_pop_cand: 50               # popular tracks always added to the pool
+  cooc_a: 0.5                  # co-occurrence: playlist-length damping
+  cooc_b: 2.0                  # co-occurrence: reward for playlists sharing many seeds
+  cooc_c: 0.3                  # co-occurrence: popularity damping
+  item_knn_beta: 0.9           # vl6 item-item kNN: score * pop^-(1-beta)
+  user_knn_beta: 0.6           # vl6 user-user kNN
+  knn_max_rows: 50000          # cap on neighbour playlists per query
+  ease_top: 20000              # most popular tracks kept for EASE (memory grows with the square)
+  ease_lambda: 500.0           # EASE L2 regularisation
+  use_sansa: false             # SANSA on all tracks instead of EASE (pip install sansa)
+  emb_top: 300000              # tracks searchable by embedding kNN
+  title_model: paraphrase-multilingual-MiniLM-L12-v2   # null = TF-IDF fallback
+  title_k: 30                  # similar training titles pooled per query
+  title_min_sim: 0.35          # minimum similarity for a title to be pooled
+  title_smoothing: 5.0         # title track frequency = count / (n_playlists_with_title + smoothing)
+
+ranking:
+  max_neg: 150                 # negatives per playlist for ranker training
+  use_catboost: true
+  early_stopping_rounds: 100
+
+sequence:
+  device: auto                 # auto = cuda -> mps -> cpu
+  dim: 128
+  layers: 2
+  heads: 2
+  dropout: 0.2
+  max_len: 50                  # seed songs seen by the model (test has at most 25)
+  min_count: 3                 # tracks seen fewer times are out of vocabulary
+  max_vocab: 500000
+  batch_size: 256
+  epochs: 5
+  lr: 0.001
+  n_neg: 2048                  # shared negatives per batch (sampled softmax)
+  target: future               # future = random later track (vl6 trick); next = next track
+  max_hours: 3.0               # wall-clock budget for training
+
+output:
+  dir: outputs
+  submissions_dir: outputs/submissions
+  experiments_csv: outputs/experiments.csv

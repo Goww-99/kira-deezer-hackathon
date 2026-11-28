@@ -1,0 +1,215 @@
+"""Typed settings loaded from ``configs/*.yaml``.
+
+A preset (e.g. ``configs/mac_m4pro.yaml``) is deep-merged on top of ``base.yaml`` from the same folder,
+then command-line overrides (``--set candidates.n_cand=100``) are applied. Unknown keys raise
+:class:`ConfigError`, so typos fail loudly. The profile name (used for ``data/cache/<profile>/``) is the
+preset file name without extension.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any, get_type_hints
+
+import yaml
+
+BASE_CONFIG_NAME = "base.yaml"
+
+
+class ConfigError(ValueError):
+    """Raised when a configuration file or override is invalid."""
+
+
+@dataclass(frozen=True)
+class DataSettings:
+    """Where the raw data lives and how much of it to load."""
+
+    raw_dir: str = "data/raw"
+    cache_dir: str = "data/cache"
+    train_sample: int | None = None
+    use_audio: bool = True
+    min_playlist_tracks: int = 2
+
+
+@dataclass(frozen=True)
+class ValidationSettings:
+    """Frozen validation split mimicking the test scenarios."""
+
+    n_val: int = 20_000
+    seed: int = 42
+
+
+@dataclass(frozen=True)
+class CandidateSettings:
+    """Candidate generators and pool construction."""
+
+    n_cand: int = 150
+    n_pop_cand: int = 50
+    cooc_a: float = 0.5
+    cooc_b: float = 2.0
+    cooc_c: float = 0.3
+    item_knn_beta: float = 0.9
+    user_knn_beta: float = 0.6
+    knn_max_rows: int = 50_000
+    ease_top: int = 20_000
+    ease_lambda: float = 500.0
+    use_sansa: bool = False
+    emb_top: int = 300_000
+    title_model: str | None = "paraphrase-multilingual-MiniLM-L12-v2"
+    title_k: int = 30
+    title_min_sim: float = 0.35
+    title_smoothing: float = 5.0
+
+
+@dataclass(frozen=True)
+class RankingSettings:
+    """Learned rankers (level 3+)."""
+
+    max_neg: int = 150
+    use_catboost: bool = True
+    early_stopping_rounds: int = 100
+
+
+@dataclass(frozen=True)
+class SequenceSettings:
+    """SASRec sequence model (level 4)."""
+
+    device: str = "auto"
+    dim: int = 128
+    layers: int = 2
+    heads: int = 2
+    dropout: float = 0.2
+    max_len: int = 50
+    min_count: int = 3
+    max_vocab: int = 500_000
+    batch_size: int = 256
+    epochs: int = 5
+    lr: float = 1e-3
+    n_neg: int = 2048
+    target: str = "future"
+    max_hours: float = 3.0
+
+
+@dataclass(frozen=True)
+class OutputSettings:
+    """Where submissions and the experiment log are written."""
+
+    dir: str = "outputs"
+    submissions_dir: str = "outputs/submissions"
+    experiments_csv: str = "outputs/experiments.csv"
+
+
+@dataclass(frozen=True)
+class Settings:
+    """All settings for one run."""
+
+    profile: str = "base"
+    seed: int = 42
+    data: DataSettings = field(default_factory=DataSettings)
+    validation: ValidationSettings = field(default_factory=ValidationSettings)
+    candidates: CandidateSettings = field(default_factory=CandidateSettings)
+    ranking: RankingSettings = field(default_factory=RankingSettings)
+    sequence: SequenceSettings = field(default_factory=SequenceSettings)
+    output: OutputSettings = field(default_factory=OutputSettings)
+
+    @property
+    def cache_dir(self) -> Path:
+        """Artefact folder for this profile: ``<data.cache_dir>/<profile>``."""
+        return Path(self.data.cache_dir) / self.profile
+
+    def to_dict(self) -> dict[str, Any]:
+        """Plain nested dict (for logging / saving next to artefacts)."""
+        return asdict(self)
+
+
+def load_settings(path: str | Path, overrides: list[str] | None = None) -> Settings:
+    """Load a preset merged over ``base.yaml``, then apply ``key.sub=value`` overrides.
+
+    Args:
+        path: preset YAML file (``base.yaml`` itself is allowed).
+        overrides: strings like ``"candidates.n_cand=100"``; values are parsed as YAML scalars.
+
+    Returns:
+        Validated, immutable :class:`Settings`.
+    """
+    path = Path(path)
+    if not path.exists():
+        raise ConfigError(f"config file not found: {path}")
+    merged: dict[str, Any] = {}
+    base = path.with_name(BASE_CONFIG_NAME)
+    if base.exists() and base.resolve() != path.resolve():
+        merged = _read_yaml(base)
+    merged = _deep_merge(merged, _read_yaml(path))
+    for item in overrides or []:
+        _apply_override(merged, item)
+    merged.setdefault("profile", path.stem)
+    return _build(Settings, merged, "")
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    with open(path, encoding="utf-8") as f:
+        content = yaml.safe_load(f) or {}
+    if not isinstance(content, dict):
+        raise ConfigError(f"{path}: top level must be a mapping")
+    return content
+
+
+def _deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def _apply_override(tree: dict[str, Any], item: str) -> None:
+    if "=" not in item:
+        raise ConfigError(f"override must look like key.sub=value, got {item!r}")
+    dotted, raw = item.split("=", 1)
+    keys = dotted.strip().split(".")
+    node = tree
+    for key in keys[:-1]:
+        node = node.setdefault(key, {})
+        if not isinstance(node, dict):
+            raise ConfigError(f"override {item!r}: {key!r} is not a section")
+    node[keys[-1]] = yaml.safe_load(raw)
+
+
+def _build(cls: type, values: dict[str, Any], where: str) -> Any:
+    hints = get_type_hints(cls)
+    names = {f.name for f in fields(cls)}
+    unknown = set(values) - names
+    if unknown:
+        raise ConfigError(f"unknown key(s) in {where or 'config'}: {sorted(unknown)}")
+    kwargs = {}
+    for name, value in values.items():
+        hint = hints[name]
+        if is_dataclass(hint):
+            if not isinstance(value, dict):
+                raise ConfigError(f"{where}{name} must be a mapping")
+            kwargs[name] = _build(hint, value, f"{where}{name}.")
+        else:
+            kwargs[name] = _coerce(value, hint, f"{where}{name}")
+    return cls(**kwargs)
+
+
+def _coerce(value: Any, hint: Any, where: str) -> Any:
+    """Light type check: ints accepted for floats, None only for optional fields."""
+    allowed = getattr(hint, "__args__", (hint,))
+    if value is None:
+        if type(None) in allowed:
+            return None
+        raise ConfigError(f"{where} cannot be null")
+    if float in allowed and isinstance(value, int) and not isinstance(value, bool):
+        return float(value)
+    if bool in allowed and not isinstance(value, bool):
+        raise ConfigError(f"{where} must be true/false, got {value!r}")
+    if int in allowed and isinstance(value, bool):
+        raise ConfigError(f"{where} must be an integer, got {value!r}")
+    if not isinstance(value, tuple(a for a in allowed if isinstance(a, type))):
+        raise ConfigError(f"{where} has wrong type {type(value).__name__}: {value!r}")
+    return value

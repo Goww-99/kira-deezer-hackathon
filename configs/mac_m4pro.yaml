@@ -1,0 +1,11 @@
+# MacBook Pro M4 Pro, 24 GB RAM, Apple GPU (MPS). All full runs for levels 1-3.
+# Only differences from base.yaml are listed.
+validation:
+  n_val: 10000
+candidates:
+  n_cand: 100
+ranking:
+  max_neg: 100
+  use_catboost: true           # disable if training takes > 20 min
+sequence:
+  device: mps

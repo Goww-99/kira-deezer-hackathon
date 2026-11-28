@@ -1,3 +1,13 @@
+# --- Project (HANDOVER §4.1) ---
+/data/
+/outputs/
+.venv/
+*.ipynb_checkpoints
+.DS_Store
+# Model weights / large artefacts never belong in git
+*.pt
+*.cbm
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

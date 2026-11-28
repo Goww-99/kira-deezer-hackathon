@@ -1,0 +1,16 @@
+# Windows laptop, 8 GB RAM, no CUDA. Unit tests and tiny smoke runs only - never the full training set.
+data:
+  train_sample: 30000
+  use_audio: false
+validation:
+  n_val: 1000
+candidates:
+  n_cand: 50
+  ease_top: 3000
+  emb_top: 100000
+  title_model: null            # TF-IDF fallback (no model download)
+ranking:
+  max_neg: 50
+  use_catboost: false
+sequence:
+  device: cpu
