@@ -1,5 +1,6 @@
 """End-to-end runs on the synthetic fixture (same commands the run machine uses on real data)."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -204,7 +205,12 @@ def test_level5_end_to_end(synthetic_config) -> None:
     assert {"blend", "LightGBM"} <= set(result.reports)
     assert "rp3" in result.candidate_recall.columns
     assert result.submission.rows == 50 * 36
-    assert {"co_max", "co_last", "lift_max"} & set(result.importance.index)
+    features = json.loads((settings.cache_dir / "level5" / "artifacts.json").read_text(encoding="utf-8"))[
+        "features"
+    ]
+    assert {"co_max", "co_last", "lift_max", "same_album_last"} <= set(
+        features
+    )  # inputs, not importance rank
     dataset = load_dataset(settings)
     frozen = get_split(settings, dataset)
     ranker = get_ranker_split(settings, dataset, frozen)  # reloaded, not rebuilt
