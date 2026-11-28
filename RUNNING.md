@@ -1,0 +1,383 @@
+# RUNNING.md — guide for the run machine (MacBook Pro M4 Pro, 24 GB)
+
+You are the Claude agent on the **run machine**. Code is written on another laptop and pushed to the
+`Kartikeya` branch. Your job: **set up, run the pipeline on the real data, check the outputs, and report back.**
+You do not develop features. `HANDOVER.md` explains the project if you need background; the rules below
+take priority for you.
+
+## 1. Rules
+
+1. **Run, check, report.** Work from the `Kartikeya` branch. Do not commit to `Kartikeya` or `main`.
+2. **Small fixes are allowed only on the branch `run-fixes`** (see §6) when a run fails because of
+   something specific to the real data or macOS. Anything bigger: report it, don't fix it.
+3. **Never** regenerate or edit the validation split (`data/cache/<profile>/validation*`) once built.
+   Ask the user first.
+4. **Never** commit `data/`, `outputs/`, `.venv/` or model files. Never modify `reference/`.
+5. **Never** upload a submission to the leaderboard yourself; the team decides, based on Val-B.
+6. Use the preset `configs/mac_m4pro.yaml` unless the user says otherwise.
+
+## 2. One-time setup
+
+```bash
+git clone https://github.com/Goww-99/kira-deezer-hackathon.git   # or: git fetch && git checkout Kartikeya
+cd kira-deezer-hackathon
+git checkout Kartikeya
+python3 --version                      # must be >= 3.11
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,notebooks]"
+brew install libomp                    # needed later by LightGBM (level 3); harmless now
+pytest -q                              # must be all green before any run
+```
+
+**macOS: LightGBM + PyTorch in one process (needed for levels 3–5).** With the `rank` and `seq` / `text`
+extras, LightGBM can segfault when PyTorch was imported first (two OpenMP runtimes: LightGBM looks for Homebrew's
+`libomp`, PyTorch ships its own). Levels 3–5 import both (the title encoder loads PyTorch, the ranker LightGBM).
+Fix found on the run machine (redo it after reinstalling torch):
+
+```bash
+brew install libomp
+TL=.venv/lib/python3.13/site-packages/torch/lib/libomp.dylib   # adjust python3.x to your venv
+cp -p $TL $TL.torch-original
+ln -sf /opt/homebrew/opt/libomp/lib/libomp.dylib $TL
+```
+
+Check: `python -c "import torch, lightgbm; print('ok')"` and `pytest -q` both pass.
+
+**Data.** The raw data must be in `data/raw/` inside the repo (git-ignored):
+
+```bash
+python3 download-datasets.py --output data/raw --include-audio   # team code required; links expire after 3 h
+```
+
+If the data is already downloaded elsewhere, either symlink it (`ln -s /path/to/dataset data/raw`) or add
+`--set data.raw_dir=/path/to/dataset` to every command. The folder must contain `playlists/train/`,
+`playlists/test-input/`, `tracks/` and (optional) `embeddings-audio/`. Do not mix an old and a new download
+in the same folder (rows would be read twice).
+
+## 3. Every time new code is pushed
+
+**Local changes:** if you edited files locally (e.g. fixes that were reported back), check whether the new
+commit already contains them (commit message / `RUNNING.md`). If it does, discard yours before pulling:
+`git stash` (keep a copy) or `git checkout -- .` (drop them). Otherwise push them to `run-fixes` first (§6).
+
+
+```bash
+git checkout Kartikeya && git pull
+source .venv/bin/activate
+pip install -e ".[dev,notebooks,text,rank,seq]"  # deps may have changed (seq = PyTorch for level 4)
+pytest -q                              # if this fails on the Mac but the commit says it passed: report it (§5)
+```
+
+Check which milestone is ready: the **Status** table in `README.md` and the latest commit message
+(`git log --oneline -5`).
+
+## 4. What to run per milestone
+
+Time every command (`time python -m ...`) and note peak memory (Activity Monitor, or `/usr/bin/time -l`).
+
+### M1 — data check (ready now)
+
+```bash
+time python -m deezer_apc validate-data --config configs/mac_m4pro.yaml
+```
+
+Check:
+- It finishes without error. A `SchemaError` means the real files differ from the documented schema:
+  report the full message.
+- **Test scenarios:** `found` should equal `expected` (702 / 682 / 710 / 722 / 3,500 / 684). `other` = 128 if
+  the control file `playlists_test_input-controls-v1.parquet` is in `playlists/test-input/` (rows from any file
+  with `control` in its name are treated as controls), otherwise 0. Any `<-- differs` line: report it.
+- **Sizes** (from `rules.md`): about 1,000,000 training playlists, ~8.25M catalogue tracks, embedding dim 128.
+- **Track occurrences found in metadata** (train and test): should be close to 100%.
+- Note the playlist-length distribution and "playlists long enough per scenario".
+
+Output to report: the full printed text, and the file `data/cache/mac_m4pro/data_summary.json`.
+
+### M2 — validation split (ready)
+
+```bash
+time python -m deezer_apc build-split --config configs/mac_m4pro.yaml
+```
+
+Builds the validation split **once** and freezes it in `data/cache/mac_m4pro/validation/` (later runs only load
+it; running the command again just prints it). Never use `--rebuild` unless the user says the team agreed.
+
+Check the printed table:
+- 10,000 playlists in total; `title_10` ≈ 5,000, each other scenario ≈ 1,000; A and B differ by at most 1.
+- `seeds` column exactly 0 / 1 / 5 / 10 / 10 / 25.
+- `hidden` (mean hidden tracks) > 0 everywhere. No warning like `only N eligible playlists` (that would mean
+  the training playlists are too short for a scenario: report it).
+- Note the split id (e.g. `validation split 3f9c...`): every experiment row records it.
+
+### M3 — level 1 baseline (ready)
+
+```bash
+time python -m deezer_apc run --level 1 --config configs/mac_m4pro.yaml
+```
+or open `notebooks/1_baseline.ipynb` and run all cells (same result). Expected on the M4 Pro: roughly
+10–25 minutes and a few GB of RAM (most of the time is the candidate loop over 10,000 validation + ~7,100
+test playlists; it logs progress every 2,000 playlists). Keep the Mac awake (plugged in, lid open or
+`caffeinate -i python -m deezer_apc run ...`): a sleeping laptop makes the run many times slower.
+
+What it prints, and what to check:
+1. **Split table** — says `(frozen)` and the same split id as M2.
+2. **Candidate recall** (share of hidden tracks found by each generator and by the whole pool, per scenario):
+   - `title` is 0 for `first5` / `first10` (no title), `cooc` is 0 for `title_only` (no seeds). That is correct.
+   - `POOL` is the ceiling for every later level; it should be clearly above `pop` in every scenario.
+3. **Val-B comparison**: `popularity` vs `level 1 blend`, per scenario. Sanity checks:
+   - level 1 clearly above popularity overall and in **every** scenario, `title_only` included;
+   - `title_25rand` the best scenario; `title_only` the weakest, roughly half of `first5` / `first10`;
+   - `title_1` well above `title_only`.
+   Anything else (e.g. level 1 below popularity somewhere): report it.
+4. **Submission line**: `submission OK ... | 350,000 rows | 7,000 playlists (7,000 evaluated + 0 control)`
+   (exact counts depend on the download; evaluated must be 7,000). The file is in `outputs/submissions/`.
+5. `outputs/experiments.csv` has a new row (`level 1`, `1_baseline`, split id, scores per scenario).
+
+Validate any submission file again at any time:
+
+```bash
+python -m deezer_apc check-submission outputs/submissions/submission_1_<timestamp>.csv --config configs/mac_m4pro.yaml
+```
+
+Report: the full printed output, the `experiments.csv` row, time and peak memory. **Do not upload**; the user
+decides (the hourly upload slot is shared by the team).
+
+### Level 1 tuning (ready)
+
+```bash
+time caffeinate -i python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml
+```
+
+Tries each value of `tuning.level1_params` in `configs/mac_m4pro.yaml` **one at a time** (n_cand, cooc_a/b/c) on the
+validation split only; no submission is written. Roughly 2–4 minutes per variant (12 variants). It prints a
+table of Val-B scores, best first, and logs every variant to `outputs/experiments.csv` (`tune1:...`).
+Report the table. Do not edit the presets yourself: the team decides what to keep.
+
+### Level 2 tuning (ready; run **after** level 2)
+
+```bash
+time caffeinate -i python -m deezer_apc tune --level 2 --config configs/mac_m4pro.yaml
+```
+
+Tries each value of `tuning.level2_params` in `configs/mac_m4pro.yaml` one at a time: `ease_top` 30k,
+`ease_lambda` 200 / 1000, title encoder `title_k` 10 / 60 and `title_min_sim` 0.2 / 0.5, kNN betas, `cooc_a`
+0.8, `n_cand` 300 (13 variants + the current settings). To stay affordable it scores a fixed subsample of
+4,000 validation playlists (`tuning.max_val_playlists`), reuses the generators a variant does not change, and
+reuses the blend weights of the last level-2 run (`weights from the last level-2 run` in the header; if it
+says `configured weights`, level 2 has not run on this split). Expected: ~3–5 min per variant, about
+50–70 min in total; EASE 30k needs ~4 GB more RAM for about a minute. No submission is written.
+
+Report the table (best first). The scores are on the 4,000-playlist subsample: compare variants with each
+other (and with `current settings`), not with the 0.1671 of the full level-2 run.
+
+### M4 — level 2 modern ensemble (ready)
+
+```bash
+time caffeinate -i python -m deezer_apc run --level 2 --config configs/mac_m4pro.yaml
+```
+or `notebooks/2_ensemble.ipynb`. Expected on the M4 Pro: roughly 30–45 minutes (EASE on 20,000 tracks takes
+about a minute and ~5 GB temporarily; candidate loop ~60–100 ms per playlist; weight search a few minutes),
+peak RAM roughly 12–16 GB. If memory is tight: `--set candidates.n_cand=100` or
+`--set candidates.ease_top=10000`.
+
+Check:
+1. Split `(frozen)`, same id as level 1 (`1af2c75a20`).
+2. **Candidate recall:** one column per generator (`audio` only if audio is loaded). `POOL` must be **higher
+   than level 1's POOL in every scenario** (level 1: 0.117 / 0.220 / 0.212 / 0.207 / 0.240 / 0.300).
+   `title_enc` should be the strongest column for `title_only`.
+3. **Val-B comparison:** `popularity`, `fixed weights`, `tuned weights`. The chosen blend (best of the two on
+   Val-B) must beat level 1 overall (**0.1612**); report per-scenario changes.
+4. Log line `title encoder: sentence-transformers ...` (model downloaded once, ~0.5 GB) or `tfidf`
+   (fallback if the `text` extra is not installed or no internet). Report which one ran.
+5. Submission OK; pools saved in `data/cache/mac_m4pro/level2/` (`cand_val.parquet`, `cand_test.parquet`,
+   `weights.json`, `generators.json`) for level 3.
+
+### M5 — level 3 learned ranker (ready; run **after** level 2)
+
+```bash
+pip install -e ".[rank]"     # LightGBM + CatBoost (brew install libomp first, see §2)
+time caffeinate -i python -m deezer_apc run --level 3 --config configs/mac_m4pro.yaml
+```
+or `notebooks/3_ranker.ipynb`. It reads the level-2 pools (`data/cache/mac_m4pro/level2/`); if they are
+missing or from another split it stops with a clear message: run level 2 first. Expected on the M4 Pro:
+roughly 10–20 minutes (features ~1 min, LightGBM a few minutes, CatBoost depth 6 the longest; skip it with
+`--set ranking.use_catboost=false` if it exceeds ~20 min), peak RAM ~5–8 GB.
+
+Check:
+1. Val-B comparison rows: `blend` (level 2), `LightGBM`, `CatBoost`, `LightGBM + CatBoost`. The chosen model is
+   the best of them, so level 3 can never be below the level-2 blend; report how much it gains per scenario.
+2. Feature importance: `blend`, generator ranks/scores, popularity, artist/album overlap and cosines on top is
+   normal. Report the top 10. Anything that looks derived from the answer would be a leakage bug.
+3. `ranker rows: ... train, ... early-stopping` and the LightGBM best iteration (1 or very small = no signal:
+   report it).
+4. Submission OK; a `3_ranker` row in `outputs/experiments.csv`.
+
+### M6 — level 4 SASRec sequence model (ready; run **after** level 2, ideally after level 3)
+
+```bash
+pip install -e ".[seq]"      # PyTorch (MPS = Apple GPU is used automatically)
+time caffeinate -i python -m deezer_apc run --level 4 --config configs/mac_m4pro.yaml
+```
+or `notebooks/4_sequence.ipynb`. Trains SASRec on the Apple GPU (preset: 3 epochs, batch 512, capped at
+1.5 h), saves it to `data/cache/mac_m4pro/level4/sasrec.pt` (re-runs reload it: no retraining), then retrains
+the level-3 rankers with two extra features (`s_sasrec`, `r_sasrec`). Expected: training roughly 20–90 min
+(log line per epoch with the loss and elapsed time), then ~15 min like level 3; peak RAM ~8–12 GB.
+If MPS errors out: `--set sequence.device=cpu` (much slower) and report the error.
+
+Check:
+1. Log `SASRec: vocabulary ... tracks, device mps` and a **decreasing loss** per epoch.
+2. **Sanity check table:** `SASRec alone` must clearly beat `popularity` on the seeded scenarios
+   (`title_only` is equal by design: no seeds). If it does not, the model is under-trained: report it
+   (more epochs: `--set sequence.epochs=6`; the saved model is retrained automatically when settings change).
+3. `SASRec features (val): xx% of candidate rows scored` (out-of-vocabulary tracks are NaN).
+4. Val-B comparison as in level 3; compare the chosen score with the `3_ranker` row in `outputs/experiments.csv`.
+   Submit `submission_4` only if it beats level 3.
+
+### Level 5 — "level 3+" (ready; independent of levels 2-4)
+
+```bash
+time caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml
+```
+or `notebooks/5_plus.ipynb`. The big push for the leaderboard: the ranker trains on **30,000 extra
+test-like playlists** (`plus.ranker_playlists`, a second frozen split disjoint from validation, saved in
+`data/cache/mac_m4pro/ranker_split/`) instead of ~4,000 Val-A playlists, with new **pair features**
+(co-occurrence of each candidate with each seed), the **RP3beta** generator, and the seeds of the scored
+playlists added to the training matrix. It builds its own pools: validation 10k, ranker split 30k (in chunks
+of 5,000, sampled right away), test 7k. Expected on the M4 Pro: roughly 1.5–2.5 h (candidate building is
+~60% of it; logs show progress per chunk), peak RAM ~12–16 GB. If memory gets tight:
+`--set plus.chunk_playlists=2500`; if time is short: `--set plus.ranker_playlists=15000`.
+
+Check:
+1. `ranker split <id>: 30,000 playlists` (first run) and `ranker rows: ... train, ... early-stopping`.
+2. Candidate recall has an `rp3` column; POOL at least level 2's (0.181 / 0.348 / 0.370 / 0.379 / 0.407 / 0.533).
+3. Val-B comparison `blend` vs `LightGBM`: report both per scenario and compare with level 2 (0.1671) and
+   level 3 in `outputs/experiments.csv`.
+4. Feature importance: are `co_*`, `lift_*`, `same_album_last` in the top 25?
+5. Submission OK (350,000 rows). Do not upload: the team decides by Val-B.
+
+**Saved features:** level 5 saves its feature frames in `data/cache/mac_m4pro/level5/` (a few GB). A later
+`run --level 5` that only changes `ranking.*` settings reuses them and just retrains the ranker (minutes);
+changing generators / candidate / plus settings rebuilds them automatically.
+
+### Tune 4 — SASRec settings (ready; after level 2)
+
+```bash
+time caffeinate -i python -m deezer_apc tune --level 4 --config configs/mac_m4pro.yaml
+```
+
+The level-4 report showed SASRec under-trained (loss 6.82 -> 5.35 -> 4.37 over 3 epochs, still falling). Tries
+each value of `tuning.level4_params` one at a time: `epochs` 6 / 10, `target` next, `dim` 256. Per variant
+SASRec is trained on MPS (~3.5 min per epoch at dim 128; dim 256 is slower), its features are added to the
+level-3 features (computed once) and the rankers are retrained; scored on the **full** Val-B (comparable with
+level 4 = 0.1821). Every trained SASRec is kept (`level4/sasrec_<hash>.pt`); the current settings reuse your
+existing 3-epoch model. Expected: ~1.5–2 h in total (epochs 10 alone ~35 min).
+
+Report the table and the "model behind each row; SASRec alone" list. If a variant wins clearly (> +0.002),
+set it in the preset and `run --level 4` (reuses that model: ~5 min) for its submission.
+
+### Tune 3 and tune 5 — ranker settings (ready)
+
+```bash
+time caffeinate -i python -m deezer_apc tune --level 3 --config configs/mac_m4pro.yaml   # after level 2 (+3)
+time caffeinate -i python -m deezer_apc tune --level 5 --config configs/mac_m4pro.yaml   # after run --level 5
+```
+
+Retrains only the rankers for each value in `tuning.level3_params` / `tuning.level5_params` (one change at a
+time): `max_neg` 200 / 300 (level 3 only), `lgbm_num_leaves` 127 / 255, `lgbm_learning_rate` 0.03,
+`lgbm_min_child_samples` 20 / 100, `lgbm_objective` rank_xendcg, `lgbm_bag` 3 (3 LightGBM seeds averaged) and
+`per_scenario` true (best model per scenario, chosen on held-out Val-A, e.g. the blend for title_only).
+Features are computed (level 3) or loaded (level 5) once; CatBoost is reused when a variant does not touch it.
+Scores are on the **full** Val-B, so they are directly comparable with the level runs. Expected: tune 3
+~1–3 min per variant (~20–30 min), tune 5 ~5–10 min per variant (LightGBM on millions of rows).
+
+Level 5 now trains CatBoost too on the Mac (`plus.use_catboost: true`; in levels 3-4 CatBoost and the
+average beat LightGBM alone), ~10 min more; the level-5 grid adds CatBoost depth 8 / 2,000 iterations.
+
+Report the table and the "model behind each row" list. To keep the winner(s): set them in the preset (or pass
+`--set ranking....`) and re-run the level (`run --level 3` ~3 min; `run --level 5` reuses the saved features).
+No submission is written by `tune`.
+
+### Level 5 + SASRec features (ready; only if tune 4 shows SASRec helps)
+
+```bash
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml   --set plus.sasrec_features=true [--set sequence.epochs=<tune-4 winner>]
+```
+
+- **No rebuild.** It reuses the saved level-5 frames and adds two SASRec scores (`s_sasrec`, `c_sasrec`) to
+  every row.
+- **No leakage.** This SASRec is trained without the validation **and** without the 30k ranker playlists,
+  saved as `level5/sasrec_plus_<hash>.pt`.
+- **Time:** SASRec training (~3.5 min per epoch) + ~15 min of ranker training.
+- **Report:** the Val-B table against level 5's 0.1937 (0.1938 with lambdarank).
+- **Keep it** only if it beats level 5 by more than about +0.002. Then pass the same `--set` to level 6.
+
+### Level 6 — ensemble of level 3 + level 5 (ready; on branch `Kartikeya_2`, after tune 5)
+
+Run order on the M4 Pro from now on: **tune 5 → level 6 → tune 4** (tune 4 last: SASRec added only +0.0002).
+
+```bash
+git fetch && git checkout Kartikeya_2 && git pull
+pip install -e ".[dev,text,rank]"
+caffeinate -i python -m deezer_apc run --level 6 --config configs/mac_m4pro.yaml
+```
+
+- **Inputs:** the level-2 pools and the level-5 features already on this Mac. Nothing is rebuilt: the level-3
+  and level-5 rankers are retrained from them (~3 min + ~10 min with CatBoost).
+- **What it does:** rank-averages the two rankers. A track one model did not propose counts as ranked last.
+  The weights are chosen on Val-A playlists that neither model trained on, then the result is reported on
+  Val-B. Writes `submission_6`.
+- **Expected:** ~20–40 min, peak RAM ~10 GB.
+- **Objective:** the preset now uses `lambdarank` (tune 5: `rank_xendcg` left LightGBM at best iteration 1 in level 5),
+  so no extra `--set` is needed.
+
+Check / report:
+1. `ensemble weights (chosen on N untouched Val-A playlists)`: the weights and N.
+2. The Val-B table: `level3`, `level5` (should be ~0.1819 / ~0.1937) and `ensemble`. Submit `submission_6`
+   only if `ensemble` beats `level5`.
+3. Submission OK (350,000 rows).
+
+Afterwards switch back: `git checkout Kartikeya` (tune 4 and the rest of this file live there).
+
+Later levels: none planned (M7 = documentation).
+
+## 5. How to report back
+
+Write the report in a message the user can paste to the other agent:
+
+```
+Commit: <git rev-parse --short HEAD>   Machine: M4 Pro 24 GB   Preset: mac_m4pro
+Command: <exact command>
+Result: OK | FAILED
+Time: <wall clock>   Peak memory: <GB>
+Output: <full printed text, or the traceback>
+Val-B table: <per-scenario scores, from M2 on>
+Notes: <anything surprising>
+```
+
+For a failure, include the **full traceback** and the output of `pip list | grep -Ei "duckdb|pyarrow|pandas|numpy"`.
+
+## 6. Fixing something yourself (`run-fixes` branch)
+
+Only for small, clearly local problems (e.g. a column type in the real data that the loader rejects, a
+macOS path issue). Never change validation logic, the metric, model logic or configs' meaning.
+
+```bash
+git checkout Kartikeya && git pull
+git checkout -B run-fixes
+# make the minimal fix + add or adjust a test that reproduces the problem
+pytest -q && ruff check . && ruff format --check .
+git commit -m "fix: <what> (found on real data, M<k>)"
+git push -u origin run-fixes
+```
+
+Then tell the user: what failed, what you changed, and the commit hash. The other agent merges `run-fixes`
+into `Kartikeya`; after that, go back to `Kartikeya` (`git checkout Kartikeya && git pull`) and delete your local
+`run-fixes` branch (`git branch -D run-fixes`).
+
+## 7. Things that are normal (don't report as bugs)
+
+- First `validate-data` run reads the raw files (a few minutes for 1M playlists / 8.25M tracks); later runs
+  load the cache in seconds. The dataset cache takes a few GB under `data/cache/`.
+- Changing any `data.*` setting or re-downloading data rebuilds the dataset cache automatically.
+- "unexpected extra columns ... (ignored)" warnings.
+- Commands for milestones not pushed yet print `not implemented yet (planned for M<k>)` and exit with code 3.

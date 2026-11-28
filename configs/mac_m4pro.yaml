@@ -1,0 +1,51 @@
+# MacBook Pro M4 Pro, 24 GB RAM, Apple GPU (MPS). All full runs for levels 1-3.
+# Only differences from base.yaml are listed.
+validation:
+  n_val: 10000
+candidates:
+  n_cand: 200                  # bigger pool: POOL recall was the level-1 ceiling (0.12-0.30)
+  cooc_b: 3.0                  # tune --level 1 (run report 2026-11-28): +0.0045 Val-B vs 2.0, every seeded scenario
+tuning:
+  max_val_playlists: 4000      # tune on 4,000 of the 10,000 validation playlists (~2.5x faster per variant)
+  level1_params:               # python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml
+    candidates.cooc_b: [4.0, 5.0]          # b = 1 -> 2 -> 3 was still rising (now 3 by default)
+    candidates.cooc_a: [0.8]               # second best in the first sweep
+  level2_params:               # python -m deezer_apc tune --level 2 --config configs/mac_m4pro.yaml (run level 2 first)
+    candidates.ease_top: [30000]           # EASE was weak at 20k; 40k may not fit in 24 GB during inversion
+    candidates.ease_lambda: [200.0, 1000.0]
+    candidates.title_k: [10, 60]
+    candidates.title_min_sim: [0.7]        # 0.2 / 0.5 never filtered anything
+    candidates.item_knn_beta: [0.7, 1.0]
+    candidates.user_knn_beta: [0.4, 0.8]
+    candidates.cooc_a: [0.8]
+    candidates.n_cand: [300]
+  level3_params:               # python -m deezer_apc tune --level 3 (done 18:46: rank_xendcg + per_scenario kept)
+    ranking.lgbm_objective: [rank_xendcg]  # tune 3 winner on level 3 (+0.0007), fails at level 5
+    ranking.lgbm_bag: [3]
+    ranking.catboost_depth: [8]
+  level4_params:               # python -m deezer_apc tune --level 4 (after level 2; SASRec retrained per variant)
+    sequence.epochs: [6, 10]               # loss was still falling steeply after 3 epochs (6.82 -> 4.37)
+    sequence.target: [next]
+    sequence.dim: [256]
+  level5_params:               # python -m deezer_apc tune --level 5 (after run --level 5)
+    ranking.lgbm_objective: [rank_xendcg]  # tune 3 winner on level 3 (+0.0007), fails at level 5
+    ranking.per_scenario: [false]
+    ranking.lgbm_bag: [3]
+    ranking.lgbm_num_leaves: [127]         # more training rows than level 3: bigger trees may now help
+    ranking.catboost_depth: [8]
+    ranking.catboost_iterations: [2000]
+plus:
+  ranker_playlists: 30000      # ~45 min of extra candidate building on the M4 Pro
+  use_catboost: true           # levels 3-4: CatBoost / average beat LightGBM alone (~10 min on ~4M rows)
+ranking:
+  max_neg: 100                 # tune 3: 200 / 300 were worse
+  lgbm_objective: lambdarank   # tune 5: rank_xendcg stalls at iteration 1 on level-5 rows (LightGBM 0.1731 vs 0.1932)
+  per_scenario: true           # tune 3: title_only back to the blend level (0.0960 -> 0.0980)
+  use_catboost: true           # disable (--set ranking.use_catboost=false) if training takes > 20 min
+  catboost_depth: 6            # lighter than base (8): CPU only on the Mac
+  catboost_iterations: 1000
+sequence:
+  device: mps                  # Apple GPU (falls back to CPU automatically if MPS is unavailable)
+  epochs: 3
+  batch_size: 512
+  max_hours: 1.5

@@ -1,0 +1,22 @@
+# Windows laptop, 8 GB RAM, no CUDA. Unit tests and tiny smoke runs only - never the full training set.
+data:
+  train_sample: 30000
+  use_audio: false
+  restrict_catalog: true       # full catalogue embeddings would not fit comfortably in 8 GB
+  duckdb_memory_limit: 3GB
+validation:
+  n_val: 1000
+candidates:
+  n_cand: 50
+  ease_top: 3000
+  emb_top: 100000
+  title_model: null            # TF-IDF fallback (no model download)
+plus:
+  ranker_playlists: 2000
+  chunk_playlists: 1000
+ranking:
+  max_neg: 50
+  use_catboost: false
+  lgbm_n_estimators: 300
+sequence:
+  device: cpu

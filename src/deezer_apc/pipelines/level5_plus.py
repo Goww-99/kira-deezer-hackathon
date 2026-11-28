@@ -1,0 +1,403 @@
+"""Level 5 ("level 3+"): a ranker trained on an extra test-like split, with pair features -> ``submission_5``.
+
+What changes compared with level 3 (which trains on ~4,000 Val-A playlists):
+
+1. **Ranker training data:** ``plus.ranker_playlists`` training playlists (disjoint from validation) are cut
+   exactly like the test (saved in ``<cache_dir>/<profile>/ranker_split/``) and used only to train the
+   ranker. Their pools are built and sampled ``plus.chunk_playlists`` at a time.
+2. **Pair features** (:mod:`deezer_apc.features.pair_features`): co-occurrence of every candidate with
+   every seed (max / mean / share / last seed / lift ...).
+3. **RP3beta** generator (``plus.generators``).
+4. **Transductive:** with ``plus.transductive`` the seeds of the playlists being scored are added to the
+   training matrix (validation + ranker-split seeds for validation, test seeds for the test).
+
+Leakage control: generators for validation and ranker-split pools are fitted on training playlists *minus*
+both splits; the ranker early-stops on Val-A; everything is measured on Val-B. Val-A is split in two halves
+(:func:`val_a_halves`): blend weights are tuned on the first, the optional per-scenario model choice is made
+on the second, which the blend never saw (otherwise the choice would favour the blend). The test pool uses
+generators refitted on all training playlists.
+
+SASRec features (``plus.sasrec_features``): a SASRec trained on training playlists *minus* validation and
+ranker split (otherwise the ranker's training rows would get an over-confident score) scores every row of the
+saved frames at run time: ``s_sasrec`` (dot product) and ``c_sasrec`` (cosine), both independent of the
+candidate pool. No frame rebuild; the model is saved as ``level5/sasrec_plus_<hash>.pt``.
+
+Saved feature frames (``<cache_dir>/<profile>/level5/``): ``val_frame.parquet``, ``train_rows.parquet``,
+``test_frame.parquet``, ``pop.npz`` (``val``, ``full`` training popularity) and ``artifacts.json``
+(fingerprint, blend weights, generators, feature list, candidate recall). A later run whose generators,
+candidate / plus settings, split and ``ranking.max_neg`` are unchanged reuses them and only retrains the
+ranker (minutes instead of hours), e.g. after ``tune --level 5``.
+"""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import json
+from dataclasses import dataclass, replace
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from deezer_apc.candidates.blend import add_zscores, apply_blend, tune_weights
+from deezer_apc.candidates.builder import build_candidates, candidate_recall
+from deezer_apc.candidates.context import Context
+from deezer_apc.candidates.registry import make_generators
+from deezer_apc.config import Settings, ValidationSettings
+from deezer_apc.data import cache
+from deezer_apc.data.dataset import Dataset
+from deezer_apc.data.loader import load_dataset
+from deezer_apc.domain.types import PART, PLAYLIST_ID, Playlists, ValidationSplit, concat_playlists
+from deezer_apc.evaluation.metrics import ScoreReport
+from deezer_apc.evaluation.reports import compare_reports, format_report, log_experiment
+from deezer_apc.features.pair_features import add_pair_features
+from deezer_apc.features.ranker_features import add_features, feature_columns
+from deezer_apc.logging_utils import get_logger, timed
+from deezer_apc.pipelines import ranker_common as rc
+from deezer_apc.pipelines.blend_level import resources_of
+from deezer_apc.pipelines.common import FrozenSplit, fill_order, format_split_table, get_split
+from deezer_apc.pipelines.level3_ranker import write_ranked
+from deezer_apc.ranking import lgbm
+from deezer_apc.ranking.sampling import sample_training_rows
+from deezer_apc.submission.writer import SubmissionCheck
+from deezer_apc.validation.split import build_split, train_fingerprint
+
+log = get_logger(__name__)
+LEVEL, EXPERIMENT = 5, "5_ranker_plus"
+RANKER_SPLIT_DIR = "ranker_split"
+ARTIFACTS_FORMAT = 2  # 2: blend weights tuned on half of Val-A
+CHOICE_SEED_OFFSET = 11
+
+
+class MissingArtifactsError(RuntimeError):
+    """``tune --level 5`` needs the feature frames of a previous ``run --level 5``."""
+
+
+@dataclass(frozen=True)
+class Level5Result:
+    """Everything a notebook or the CLI needs to display."""
+
+    reports: dict[str, ScoreReport]
+    chosen: str
+    importance: pd.Series
+    candidate_recall: pd.DataFrame
+    submission: SubmissionCheck
+    split_id: str
+    text: str
+
+    @property
+    def val_best(self) -> ScoreReport:
+        """Val-B report of the model used for the submission."""
+        return self.reports[self.chosen]
+
+
+@dataclass
+class Artifacts:
+    """Saved level-5 feature frames and their metadata."""
+
+    val_frame: pd.DataFrame
+    train_rows: pd.DataFrame
+    pop_val: np.ndarray
+    pop_full: np.ndarray
+    meta: dict[str, Any]
+
+    @property
+    def features(self) -> list[str]:
+        """Model input columns."""
+        return list(self.meta["features"])
+
+
+def plus_ranking(settings: Settings) -> Settings:
+    """Level-5 settings: CatBoost follows ``plus.use_catboost`` (slow on millions of rows)."""
+    return replace(settings, ranking=replace(settings.ranking, use_catboost=settings.plus.use_catboost))
+
+
+def run_level5(settings: Settings) -> Level5Result:
+    """Run level 5 end to end (reuses saved feature frames when they still match the settings)."""
+    settings = plus_ranking(settings)
+    with timed(log, "load dataset"):
+        dataset = load_dataset(settings)
+    frozen = get_split(settings, dataset)
+    ranker_split = get_ranker_split(settings, dataset, frozen)
+    art = load_artifacts(settings, frozen, ranker_split)
+    if art is None:
+        build_artifacts(settings, dataset, frozen, ranker_split)
+        art = load_artifacts(settings, frozen, ranker_split)
+    else:
+        log.info("level 5: reusing saved feature frames (only the ranker is retrained)")
+    sasrec = SASRecPlus(settings, dataset, frozen, ranker_split) if settings.plus.sasrec_features else None
+    features = art.features
+    if sasrec is not None:
+        with timed(log, "SASRec features on the saved frames"):
+            sasrec.add(art.val_frame, frozen.split.queries)
+            sasrec.add(art.train_rows, ranker_split.queries)
+        features = [*features, *SASREC_COLUMNS]
+    holdout = val_a_halves(frozen.split, settings.seed)[1]
+    stop = sample_training_rows(
+        art.val_frame[(art.val_frame[PART] == "A").to_numpy()], settings.ranking.max_neg, settings.seed + 1
+    )
+    with timed(log, "train rankers"):
+        models = rc.train_models(settings, art.train_rows, stop, features)
+    fallback = fill_order(art.pop_val, dataset.catalog)
+    reports, choice = rc.assess(settings, art.val_frame, frozen.split, holdout, models, features, fallback)
+    importance = lgbm.importance(models.lgbm[0], features, settings.ranking.importance_top)
+    chosen = max(reports, key=lambda k: reports[k].score)
+    log_experiment(
+        settings.output.experiments_csv,
+        level=LEVEL,
+        experiment=EXPERIMENT,
+        profile=settings.profile,
+        split_id=frozen.split_id,
+        report=reports[chosen],
+        notes=f"chosen={chosen}; ranker_rows={len(art.train_rows)}; "
+        + "; ".join(f"{k}={v.score:.4f}" for k, v in reports.items() if k != chosen),
+    )
+    cache.save_text(lgbm.model_text(models.lgbm[0]), settings.cache_dir / f"level{LEVEL}" / "lgbm.txt")
+    recall = pd.DataFrame(art.meta["recall"])
+    n_train = len(art.train_rows)
+    del art.val_frame, art.train_rows
+    gc.collect()
+    with timed(log, "test: prediction + submission"):
+        test_frame = cache.load_frame(settings.cache_dir / f"level{LEVEL}" / "test_frame.parquet")
+        if sasrec is not None:
+            sasrec.add(test_frame, dataset.test)
+        rc.score(test_frame, models, features)
+        column = rc.apply_choice(test_frame, chosen, choice)
+        check = write_ranked(settings, test_frame, column, dataset, art.pop_full, LEVEL)
+    text = "\n\n".join(
+        [
+            format_split_table(frozen),
+            f"ranker split: {len(ranker_split):,} playlists, {n_train:,} sampled training rows",
+            "Candidate recall (validation):\n" + recall.to_string(),
+            f"Val-B comparison (score per scenario):\n{compare_reports(reports)}",
+            *([f"per-scenario choice (made on Val-A): {choice}"] if choice else []),
+            format_report(reports[chosen], f"Level 5 ({chosen}) on Val-B"),
+            "LightGBM feature importance (share of gain):\n" + importance.round(4).to_string(),
+            f"submission: {check.path} | {check.rows:,} rows | {check.evaluated_playlists:,} evaluated + "
+            f"{check.control_playlists:,} control playlists",
+        ]
+    )
+    return Level5Result(reports, chosen, importance, recall, check, frozen.split_id, text)
+
+
+def val_a_halves(split: ValidationSplit, seed: int) -> tuple[set, set]:
+    """Seeded halves of the Val-A playlists: ``(blend-tuning ids, per-scenario-choice ids)``."""
+    a_ids = split.queries.ids[split.parts == "A"]
+    order = np.random.default_rng(seed + CHOICE_SEED_OFFSET).permutation(len(a_ids))
+    half = len(a_ids) // 2
+    return set(a_ids[order[:half]]), set(a_ids[order[half:]])
+
+
+SASREC_COLUMNS = ("s_sasrec", "c_sasrec")
+
+
+class SASRecPlus:
+    """SASRec trained without validation and ranker-split playlists; adds pool-independent scores."""
+
+    def __init__(
+        self, settings: Settings, dataset: Dataset, frozen: FrozenSplit, ranker_split: ValidationSplit
+    ):
+        from deezer_apc.pipelines.level4_sequence import fit_or_load
+
+        ids = np.concatenate([frozen.split.queries.ids, ranker_split.queries.ids])
+        train = dataset.train.select(~pd.Index(dataset.train.ids).isin(ids))
+        ranker_id = hashlib.md5("\n".join(ranker_split.queries.ids).encode("utf-8")).hexdigest()[:10]
+        meta = {"split_id": frozen.split_id, "ranker": ranker_id, "train": "minus val + ranker split"}
+        folder = settings.cache_dir / f"level{LEVEL}"
+        self.settings = settings
+        self.model = fit_or_load(settings, dataset, train, folder, "sasrec_plus", meta)
+
+    def add(self, frame: pd.DataFrame, queries: Playlists) -> None:
+        """Add ``s_sasrec`` and ``c_sasrec`` to every row of ``frame`` (rows of ``queries``' playlists)."""
+        s = self.settings.sequence
+        vectors, ok = self.model.playlist_vectors(queries, s.infer_batch)
+        rows = pd.Index(queries.ids).get_indexer(frame[PLAYLIST_ID].to_numpy())
+        if (rows < 0).any():
+            raise ValueError("frame contains playlists that are not in the queries")
+        dot, cos = self.model.score_pairs_with_cosine(
+            vectors, ok, rows, frame["item"].to_numpy(), s.score_chunk_rows
+        )
+        frame[SASREC_COLUMNS[0]], frame[SASREC_COLUMNS[1]] = dot, cos
+        log.info(
+            "SASRec level-5 features: %.1f%% of %s rows scored",
+            100 * float(np.isfinite(dot).mean()),
+            f"{len(frame):,}",
+        )
+
+
+def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) -> ValidationSplit:
+    """The extra ranker-training split (built once, reused while data, sizes and validation split match)."""
+    p = settings.plus
+    folder = settings.cache_dir / RANKER_SPLIT_DIR
+    expected = {
+        "n": p.ranker_playlists,
+        "seed": p.ranker_seed,
+        "train": train_fingerprint(dataset.train),
+        "validation_split": frozen.split_id,
+    }
+    loaded = cache.load_split(folder)
+    if loaded is not None and {k: loaded[1].get(k) for k in expected} == expected:
+        return loaded[0]
+    exclude = pd.Index(dataset.train.ids).isin(frozen.split.queries.ids)
+    sizes = ValidationSettings(n_val=p.ranker_playlists, seed=p.ranker_seed)
+    split = build_split(dataset.train, sizes, exclude)
+    split_id = hashlib.md5("\n".join(split.queries.ids).encode("utf-8")).hexdigest()[:10]
+    cache.save_split(folder, split, {**expected, "split_id": split_id})
+    log.info("ranker split %s: %s playlists", split_id, f"{len(split):,}")
+    return split
+
+
+def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit) -> dict:
+    """What the saved feature frames depend on (ranker settings other than ``max_neg`` are excluded)."""
+    s = settings.to_dict()
+    plus = {k: v for k, v in s["plus"].items() if k not in ("use_catboost", "sasrec_features")}
+    return {
+        "format": ARTIFACTS_FORMAT,
+        "split_id": frozen.split_id,
+        "ranker_ids": hashlib.md5("\n".join(ranker_split.queries.ids).encode("utf-8")).hexdigest()[:10],
+        "candidates": s["candidates"],
+        "plus": plus,
+        "start_weights": s["level2"]["weights"],
+        "tuning": {k: s["tuning"][k] for k in ("grid", "rounds", "max_playlists")},
+        "max_neg": settings.ranking.max_neg,
+        "seed": settings.seed,
+    }
+
+
+def load_artifacts(
+    settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit
+) -> Artifacts | None:
+    """Saved feature frames if their fingerprint matches the current settings, else ``None``."""
+    folder = settings.cache_dir / f"level{LEVEL}"
+    path = folder / "artifacts.json"
+    if not path.exists():
+        return None
+    meta = cache.load_json(path)
+    if meta.get("fingerprint") != json.loads(
+        json.dumps(artifacts_fingerprint(settings, frozen, ranker_split))
+    ):
+        log.info("level 5: saved feature frames do not match the current settings: rebuilding")
+        return None
+    pops = cache.load_arrays(folder / "pop.npz")
+    return Artifacts(
+        cache.load_frame(folder / "val_frame.parquet"),
+        cache.load_frame(folder / "train_rows.parquet"),
+        pops["val"],
+        pops["full"],
+        meta,
+    )
+
+
+def build_artifacts(
+    settings: Settings, dataset: Dataset, frozen: FrozenSplit, ranker_split: ValidationSplit
+) -> None:
+    """Build and save the validation frame, the sampled ranker rows and the test frame."""
+    folder = settings.cache_dir / f"level{LEVEL}"
+    (folder / "artifacts.json").unlink(missing_ok=True)
+    with timed(log, "fit generators (training minus validation and ranker split)"):
+        ctx = Context(
+            _fit_playlists(settings, dataset, [frozen.split, ranker_split]), dataset.catalog.n_items
+        )
+        gens = make_generators(
+            list(settings.plus.generators), ctx, settings.candidates, resources_of(dataset)
+        )
+        names = [g.name for g in gens]
+    with timed(log, "validation pool + blend + features"):
+        val_frame, weights, recall = _validation_frame(settings, dataset, frozen.split, ctx, gens, names)
+        features = feature_columns(val_frame)
+        cache.save_frame(val_frame, folder / "val_frame.parquet")
+        del val_frame
+    with timed(log, f"ranker split: {len(ranker_split):,} playlists in chunks"):
+        cache.save_frame(
+            _ranker_rows(settings, dataset, ranker_split, ctx, gens, names, weights),
+            folder / "train_rows.parquet",
+        )
+    pop_val = ctx.pop.copy()
+    del ctx, gens
+    gc.collect()
+    with timed(log, "test: refit + pool + features"):
+        ctx_full, test_frame = _test_frame(settings, dataset, names, weights)
+        cache.save_frame(test_frame, folder / "test_frame.parquet")
+        cache.save_arrays({"val": pop_val, "full": ctx_full.pop}, folder / "pop.npz")
+        del test_frame, ctx_full
+    gc.collect()
+    cache.save_json(
+        {
+            "fingerprint": artifacts_fingerprint(settings, frozen, ranker_split),
+            "weights": weights,
+            "generators": names,
+            "features": features,
+            "recall": recall.to_dict(),
+        },
+        folder / "artifacts.json",
+    )
+
+
+def _fit_playlists(settings: Settings, dataset: Dataset, held_out: list[ValidationSplit]) -> Playlists:
+    """Training playlists minus the held-out splits, plus (transductive) their seeds."""
+    ids = np.concatenate([s.queries.ids for s in held_out])
+    rest = dataset.train.select(~pd.Index(dataset.train.ids).isin(ids))
+    if not settings.plus.transductive:
+        return rest
+    seeds = [s.queries.select(s.queries.lengths >= settings.data.min_playlist_tracks) for s in held_out]
+    return concat_playlists([rest, *seeds])
+
+
+def _validation_frame(settings, dataset, split: ValidationSplit, ctx, gens, names):
+    hidden = (split.hidden_offsets, split.hidden_items)
+    pool = build_candidates(gens, split.queries, settings.candidates, hidden)
+    recall = candidate_recall(pool, split.queries, split.n_hidden)
+    frame = add_zscores(pool.frame, names)
+    with timed(log, "tune blend weights on Val-A"):
+        tune_ids = val_a_halves(split, settings.seed)[0]
+        weights = tune_weights(
+            frame,
+            split.select(pd.Index(split.queries.ids).isin(tune_ids)),
+            names,
+            settings.level2.weights,
+            settings.tuning,
+            settings.seed,
+        )
+    apply_blend(frame, weights)
+    _features(settings, dataset, frame, split.queries, ctx, names)
+    frame[PART] = frame[PLAYLIST_ID].map(dict(zip(split.queries.ids, split.parts, strict=True)))
+    return frame, weights, recall
+
+
+def _features(settings, dataset, frame, queries, ctx, names) -> None:
+    add_features(frame, queries, names, ctx.pop, dataset.catalog, dataset.collab, dataset.audio)
+    add_pair_features(frame, queries, ctx.X, ctx.Xc, ctx.pop, dataset.catalog, settings.plus.pair_max_rows)
+
+
+def _ranker_rows(settings, dataset, split: ValidationSplit, ctx, gens, names, weights) -> pd.DataFrame:
+    """Pools of the ranker split, built chunk by chunk and immediately sampled (bounded memory)."""
+    chunk, parts = settings.plus.chunk_playlists, []
+    for start in range(0, len(split), chunk):
+        part = split.select(np.arange(start, min(start + chunk, len(split))))
+        pool = build_candidates(
+            gens, part.queries, settings.candidates, (part.hidden_offsets, part.hidden_items), log_every=0
+        )
+        frame = apply_blend(add_zscores(pool.frame, names), weights)
+        _features(settings, dataset, frame, part.queries, ctx, names)
+        parts.append(sample_training_rows(frame, settings.ranking.max_neg, settings.seed + start))
+        log.info(
+            "  ranker split: %s/%s playlists, %s sampled rows so far",
+            f"{start + len(part):,}",
+            f"{len(split):,}",
+            f"{sum(len(p) for p in parts):,}",
+        )
+    return pd.concat(parts, ignore_index=True)
+
+
+def _test_frame(settings, dataset, names, weights) -> tuple[Context, pd.DataFrame]:
+    fit_on = dataset.train
+    if settings.plus.transductive:
+        seeds = dataset.test.select(dataset.test.lengths >= settings.data.min_playlist_tracks)
+        fit_on = concat_playlists([dataset.train, seeds])
+    ctx = Context(fit_on, dataset.catalog.n_items)
+    gens = make_generators(names, ctx, settings.candidates, resources_of(dataset))
+    pool = build_candidates(gens, dataset.test, settings.candidates)
+    frame = apply_blend(add_zscores(pool.frame, names), weights)
+    _features(settings, dataset, frame, dataset.test, ctx, names)
+    return ctx, frame
