@@ -32,12 +32,13 @@ def format_report(report: ScoreReport, title: str) -> str:
 def compare_reports(reports: dict[str, ScoreReport]) -> str:
     """One row per model, one column per scenario score (plus overall)."""
     scenarios = [str(s) for s in EVALUATED_SCENARIOS]
-    header = f"  {'model':<22}{'overall':>9}" + "".join(f"{s:>14}" for s in scenarios)
+    width = max([len("model"), *(len(n) for n in reports)]) + 2  # long variant labels stay aligned
+    header = f"  {'model':<{width}}{'overall':>9}" + "".join(f"{s:>14}" for s in scenarios)
     lines = [header]
     for name, rep in reports.items():
         scores = rep.scenario_scores()
         lines.append(
-            f"  {name:<22}{rep.score:>9.4f}"
+            f"  {name:<{width}}{rep.score:>9.4f}"
             + "".join(f"{scores.get(s, float('nan')):>14.4f}" for s in scenarios)
         )
     return "\n".join(lines)

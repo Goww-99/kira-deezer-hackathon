@@ -64,7 +64,10 @@ tuning:
   grid: [0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.0]   # weights tried per generator
   rounds: 2                    # passes over all generators
   max_playlists: 3000          # Val-A playlists per scenario used by the search
-  params: {}                   # `tune` command: {dotted.setting: [values]}, tried one at a time
+  level1_params: {}            # `tune --level 1`: {dotted.setting: [values]}, tried one at a time
+  level2_params: {}            # `tune --level 2`: same for level 2
+  max_val_playlists: null      # tune on a fixed seeded subsample of the validation playlists (null = all)
+  retune_weights: false        # false = reuse weights (level 2: from its last run); true = re-tune per variant
 
 ranking:                       # level 3: trained on Val-A, early-stopped on a slice of Val-A, measured on Val-B
   max_neg: 150                 # random negatives per playlist for ranker training (all positives kept)

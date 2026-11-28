@@ -132,13 +132,17 @@ class Level2Settings:
 class TuningSettings:
     """Greedy blend-weight search (per scenario, on Val-A) and the ``tune`` command's parameter grid.
 
-    ``params`` maps a dotted setting (e.g. ``candidates.cooc_c``) to the values tried one at a time.
+    ``level1_params`` / ``level2_params`` map a dotted setting (e.g. ``candidates.cooc_c``) to the values
+    tried one at a time by ``tune --level 1|2``.
     """
 
     grid: list[float] = field(default_factory=lambda: [0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.0])
     rounds: int = 2
     max_playlists: int = 3000
-    params: dict[str, list[Any]] = field(default_factory=dict)  # validated by the target setting
+    level1_params: dict[str, list[Any]] = field(default_factory=dict)  # validated by the target setting
+    level2_params: dict[str, list[Any]] = field(default_factory=dict)
+    max_val_playlists: int | None = None
+    retune_weights: bool = False
 
 
 @dataclass(frozen=True)

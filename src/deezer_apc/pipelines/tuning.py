@@ -1,23 +1,41 @@
-"""``tune`` command: try candidate settings one at a time on validation only (no submission).
+"""``tune --level 1|2``: try settings one at a time on validation only (no submission).
 
-For each value in ``tuning.params`` (``{dotted.setting: [values]}``) the level's validation is re-run with
-that single change (generators refitted, weights re-tuned on Val-A if the level tunes them) and scored on
-Val-B. Every variant is logged to ``outputs/experiments.csv`` as ``tune<level>:<setting>=<value>``. Only
-``candidates.*``, ``level1.*``, ``level2.*`` and ``tuning.*`` can vary (data and split must stay fixed).
+For each value in ``tuning.level1_params`` / ``tuning.level2_params`` (``{dotted.setting: [values]}``) the
+level's validation is re-run with that single change and scored on Val-B, next to the current settings. Every
+variant is logged to ``outputs/experiments.csv`` as ``tune<level>:<setting>=<value>``. Only ``candidates.*``,
+``level1.*``, ``level2.*`` and ``tuning.*`` can vary (data and split must stay fixed).
+
+Making it affordable at real scale (a full level-2 validation takes ~12 minutes):
+
+* **Generator reuse:** generators are built once for the current settings; a variant rebuilds only the
+  generators whose settings it changes (see :data:`GENERATOR_SETTINGS`), e.g. a ``title_k`` variant reuses
+  EASE, the kNNs and the embeddings, and an ``ease_lambda`` variant does not re-encode the titles.
+* **Subsample:** ``tuning.max_val_playlists`` scores a fixed, seeded subset of the validation playlists
+  (generators are still fitted without *all* validation playlists).
+* **Weights:** with ``tuning.retune_weights: false`` (default) the blend weights are not searched per variant;
+  level 2 uses the weights its last run tuned (``<cache_dir>/<profile>/level2/weights.json``, same split),
+  level 1 its configured weights. ``true`` re-tunes them on Val-A for every variant (slower, fairer when a
+  variant changes the generators a lot).
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+import numpy as np
+
+from deezer_apc.candidates.base import Generator
 from deezer_apc.candidates.context import Context
-from deezer_apc.config import ConfigError, Settings, with_overrides
+from deezer_apc.candidates.registry import make_generators
+from deezer_apc.config import CandidateSettings, ConfigError, Settings, with_overrides
+from deezer_apc.data import cache
 from deezer_apc.data.loader import load_dataset
+from deezer_apc.domain.types import ValidationSplit
 from deezer_apc.evaluation.metrics import ScoreReport
 from deezer_apc.evaluation.reports import compare_reports, log_experiment
 from deezer_apc.logging_utils import get_logger, timed
-from deezer_apc.pipelines.blend_level import LevelSpec, score_validation
+from deezer_apc.pipelines.blend_level import LevelSpec, resources_of, score_validation
 from deezer_apc.pipelines.common import get_split, training_without
 from deezer_apc.pipelines.level1_baseline import level1_spec
 from deezer_apc.pipelines.level2_ensemble import level2_spec
@@ -25,6 +43,28 @@ from deezer_apc.pipelines.level2_ensemble import level2_spec
 log = get_logger(__name__)
 TUNABLE_SECTIONS = ("candidates.", "level1.", "level2.", "tuning.")
 BASELINE = "current settings"
+WEIGHTS_SOURCE_LEVEL = 2
+
+GENERATOR_SETTINGS: dict[str, tuple[str, ...]] = {
+    "pop": (),
+    "title": ("title_smoothing",),
+    "title_enc": (
+        "title_model",
+        "title_k",
+        "title_min_sim",
+        "title_smoothing",
+        "title_track_cap",
+        "title_sim_power",
+    ),
+    "cooc": ("cooc_a", "cooc_b", "cooc_c", "knn_max_rows"),
+    "item_knn": ("item_knn_beta", "knn_max_rows"),
+    "user_knn": ("user_knn_beta", "knn_max_rows"),
+    "ease": ("ease_top", "ease_lambda"),
+    "emb": ("emb_top", "emb_recency_min"),
+    "audio": ("emb_top", "emb_recency_min"),
+    "artist": ("artist_top",),
+}
+"""Candidate settings each generator depends on (unknown generators depend on all of them)."""
 
 
 @dataclass(frozen=True)
@@ -35,13 +75,19 @@ class TuningResult:
     text: str
 
 
-def variants(settings: Settings) -> list[tuple[str, list[str]]]:
+def params_for(settings: Settings, level: int) -> dict[str, list]:
+    """The grid of the level: ``tuning.level1_params`` or ``tuning.level2_params``."""
+    return settings.tuning.level1_params if level == 1 else settings.tuning.level2_params
+
+
+def variants(settings: Settings, level: int) -> list[tuple[str, list[str]]]:
     """``[(label, overrides)]``: the current settings first, then one change at a time."""
     out = [(BASELINE, [])]
-    for key, values in settings.tuning.params.items():
+    for key, values in params_for(settings, level).items():
         if not key.startswith(TUNABLE_SECTIONS):
             raise ConfigError(
-                f"tuning.params: '{key}' cannot be tuned (allowed: {', '.join(TUNABLE_SECTIONS)}*)"
+                f"tuning.level{level}_params: '{key}' cannot be tuned "
+                f"(allowed: {', '.join(TUNABLE_SECTIONS)}*)"
             )
         for value in values:
             text = value if isinstance(value, str) else json.dumps(value)  # null / true / 0.5 round-trip
@@ -49,18 +95,35 @@ def variants(settings: Settings) -> list[tuple[str, list[str]]]:
     return out
 
 
+def generator_key(name: str, candidates: CandidateSettings) -> tuple:
+    """What a generator's fit depends on: two equal keys give interchangeable generators."""
+    fields = GENERATOR_SETTINGS.get(name)
+    if fields is None:
+        return (name, tuple(sorted(candidates.__dict__.items())))
+    return (name, tuple(getattr(candidates, f) for f in fields))
+
+
 def run_tuning(settings: Settings, level: int) -> TuningResult:
-    """Score every variant of ``tuning.params`` for level 1 or 2 on Val-B."""
+    """Score every variant of the level's grid on Val-B (validation only, no submission)."""
     spec_of = {1: level1_spec, 2: level2_spec}[level]
     dataset = load_dataset(settings)
     frozen = get_split(settings, dataset)
     ctx = Context(training_without(dataset, frozen.split), dataset.catalog.n_items)
+    split = _subsample(frozen.split, settings)
+    resources = resources_of(dataset)
+    base_spec = spec_of(settings)
+    reused = {
+        generator_key(g.name, settings.candidates): g
+        for g in make_generators(base_spec.generators, ctx, settings.candidates, resources)
+    }
+    weights_note = _weights_note(settings, level, frozen.split_id)
     reports: dict[str, ScoreReport] = {}
-    for label, overrides in variants(settings):
+    for label, overrides in variants(settings, level):
         variant = with_overrides(settings, overrides)
-        spec: LevelSpec = spec_of(variant)
+        spec = _spec(spec_of(variant), variant, level, frozen.split_id)
+        gens = _generators(spec, variant, ctx, resources, reused)
         with timed(log, f"tune level {level}: {label}"):
-            outcome = score_validation(variant, dataset, frozen.split, spec, ctx=ctx)
+            outcome = score_validation(variant, dataset, split, spec, ctx=ctx, generators=gens)
         reports[label] = outcome.best
         log_experiment(
             settings.output.experiments_csv,
@@ -69,12 +132,60 @@ def run_tuning(settings: Settings, level: int) -> TuningResult:
             profile=settings.profile,
             split_id=frozen.split_id,
             report=outcome.best,
-            notes=f"chosen={outcome.chosen}",
+            notes=f"chosen={outcome.chosen}; playlists={len(split)}; {weights_note}",
         )
     ranked = dict(sorted(reports.items(), key=lambda kv: -kv[1].score))
     best = next(iter(ranked))
     text = (
-        f"Tuning level {level} on Val-B ({len(ranked)} variants, best first):\n{compare_reports(ranked)}\n\n"
-        f"best: {best}. To keep it, put it in your preset YAML (one change at a time, then re-run)."
+        f"Tuning level {level} on Val-B ({len(ranked)} variants, {int((split.parts == 'B').sum()):,} Val-B "
+        f"playlists, {weights_note}), best first:\n{compare_reports(ranked)}\n\n"
+        f"best: {best}. To keep it, put it in your preset YAML (one change at a time, then re-run the level)."
     )
     return TuningResult(ranked, text)
+
+
+def _subsample(split: ValidationSplit, settings: Settings) -> ValidationSplit:
+    limit = settings.tuning.max_val_playlists
+    if not limit or len(split) <= limit:
+        return split
+    rng = np.random.default_rng(settings.validation.seed)
+    log.info("tuning on a fixed subsample of %s / %s validation playlists", f"{limit:,}", f"{len(split):,}")
+    return split.select(np.sort(rng.choice(len(split), limit, replace=False)))
+
+
+def _saved_weights(settings: Settings, split_id: str) -> dict | None:
+    folder = settings.cache_dir / f"level{WEIGHTS_SOURCE_LEVEL}"
+    if not (folder / "weights.json").exists() or not (folder / "meta.json").exists():
+        return None
+    if cache.load_json(folder / "meta.json").get("split_id") != split_id:
+        return None
+    return cache.load_json(folder / "weights.json")
+
+
+def _spec(spec: LevelSpec, settings: Settings, level: int, split_id: str) -> LevelSpec:
+    if settings.tuning.retune_weights:
+        return replace(spec, tune=True, save_pools=False)
+    weights = _saved_weights(settings, split_id) if level == WEIGHTS_SOURCE_LEVEL else None
+    return replace(spec, tune=False, save_pools=False, weights=weights or spec.weights)
+
+
+def _weights_note(settings: Settings, level: int, split_id: str) -> str:
+    if settings.tuning.retune_weights:
+        return "weights re-tuned per variant"
+    if level == WEIGHTS_SOURCE_LEVEL and _saved_weights(settings, split_id) is not None:
+        return "weights from the last level-2 run"
+    return "configured weights"
+
+
+def _generators(
+    spec: LevelSpec, settings: Settings, ctx: Context, resources, reused: dict[tuple, Generator]
+) -> list[Generator]:
+    """Reuse generators whose settings did not change; build the others (not cached: they can be big)."""
+    out = []
+    for name in spec.generators:
+        gen = reused.get(generator_key(name, settings.candidates))
+        if gen is None:
+            out += make_generators([name], ctx, settings.candidates, resources)
+        else:
+            out.append(gen)
+    return out

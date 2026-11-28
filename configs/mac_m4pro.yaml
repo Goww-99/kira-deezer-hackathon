@@ -5,11 +5,21 @@ validation:
 candidates:
   n_cand: 200                  # bigger pool: POOL recall was the level-1 ceiling (0.12-0.30)
 tuning:
-  params:                      # python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml
+  max_val_playlists: 4000      # tune on 4,000 of the 10,000 validation playlists (~2.5x faster per variant)
+  level1_params:               # python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml
     candidates.n_cand: [100, 300, 500]
     candidates.cooc_a: [0.3, 0.8]
     candidates.cooc_b: [1.0, 3.0]
     candidates.cooc_c: [0.0, 0.15, 0.5]
+  level2_params:               # python -m deezer_apc tune --level 2 --config configs/mac_m4pro.yaml (run level 2 first)
+    candidates.ease_top: [30000]           # EASE was weak at 20k; 40k may not fit in 24 GB during inversion
+    candidates.ease_lambda: [200.0, 1000.0]
+    candidates.title_k: [10, 60]
+    candidates.title_min_sim: [0.2, 0.5]
+    candidates.item_knn_beta: [0.7, 1.0]
+    candidates.user_knn_beta: [0.4, 0.8]
+    candidates.cooc_a: [0.8]
+    candidates.n_cand: [300]
 ranking:
   max_neg: 100
   use_catboost: true           # disable (--set ranking.use_catboost=false) if training takes > 20 min

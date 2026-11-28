@@ -74,17 +74,40 @@ def test_level2_and_tuning(synthetic_config) -> None:
     folder = settings.cache_dir / "level2"
     for name in ("cand_val.parquet", "cand_test.parquet", "weights.json", "generators.json"):
         assert (folder / name).exists()
-    tuned = load_settings(synthetic_config, ["tuning.params={candidates.cooc_c: [0.0, 0.6]}"])
-    assert [v[0] for v in variants(tuned)] == [
+    tuned = load_settings(synthetic_config, ["tuning.level1_params={candidates.cooc_c: [0.0, 0.6]}"])
+    assert [v[0] for v in variants(tuned, 1)] == [
         "current settings",
         "candidates.cooc_c=0.0",
         "candidates.cooc_c=0.6",
     ]
     out = run_tuning(tuned, 1)
     assert len(out.reports) == 3 and "best:" in out.text
-    bad = load_settings(synthetic_config, ["tuning.params={data.train_sample: [10]}"])
+    bad = load_settings(synthetic_config, ["tuning.level1_params={data.train_sample: [10]}"])
     with pytest.raises(Exception, match="cannot be tuned"):
-        variants(bad)
+        variants(bad, 1)
+    level2 = load_settings(
+        synthetic_config,
+        [
+            "tuning.level2_params={candidates.ease_lambda: [50.0], candidates.title_k: [5]}",
+            "tuning.max_val_playlists=120",
+        ],
+    )
+    out2 = run_tuning(level2, 2)
+    assert set(out2.reports) == {"current settings", "candidates.ease_lambda=50.0", "candidates.title_k=5"}
+    assert "weights from the last level-2 run" in out2.text
+    assert len(out2.reports["current settings"].per_scenario) == 6  # subsample still covers every scenario
+    assert out2.reports["current settings"].n_playlists < 150  # scored on the subsample, not all of Val-B
+
+
+def test_generator_reuse_keys() -> None:
+    from deezer_apc.config import CandidateSettings
+    from deezer_apc.pipelines.tuning import generator_key
+
+    base = CandidateSettings()
+    changed = CandidateSettings(title_k=5)
+    assert generator_key("ease", base) == generator_key("ease", changed)  # EASE reused for a title variant
+    assert generator_key("title_enc", base) != generator_key("title_enc", changed)
+    assert generator_key("unknown", base) != generator_key("unknown", changed)  # unknown: depends on all
 
 
 def test_weight_tuning_never_hurts_val_a(synthetic_config) -> None:

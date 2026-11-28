@@ -57,7 +57,8 @@ python -m deezer_apc show-config   --config configs/mac_m4pro.yaml
 python -m deezer_apc validate-data --config configs/mac_m4pro.yaml              # M1
 python -m deezer_apc build-split   --config configs/mac_m4pro.yaml              # M2, once
 python -m deezer_apc run --level 1 --config configs/mac_m4pro.yaml              # M3
-python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml             # try tuning.params
+python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml             # try tuning.level1_params
+python -m deezer_apc tune --level 2 --config configs/mac_m4pro.yaml             # try tuning.level2_params
 python -m deezer_apc run --level 2 --config configs/mac_m4pro.yaml              # M4
 python -m deezer_apc run --level 3 --config configs/mac_m4pro.yaml              # M5 (after level 2)
 python -m deezer_apc run --level 4 --config configs/mac_m4pro.yaml              # M6 (after level 2)

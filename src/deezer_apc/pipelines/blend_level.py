@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from deezer_apc.candidates.base import Generator
 from deezer_apc.candidates.blend import add_zscores, apply_blend, top_items, tune_weights
 from deezer_apc.candidates.builder import build_candidates, candidate_recall
 from deezer_apc.candidates.context import Context
@@ -158,13 +159,15 @@ def score_validation(
     split: ValidationSplit,
     spec: LevelSpec,
     ctx: Context | None = None,
+    generators: list[Generator] | None = None,
 ) -> ValidationOutcome:
     """Validation candidates, blend (fixed and optionally tuned on Val-A) and Val-B reports.
 
-    ``ctx`` can be passed to reuse a context fitted on the training playlists without validation.
+    ``ctx`` can be passed to reuse a context fitted on the training playlists without validation, and
+    ``generators`` to reuse already fitted generators (the ``tune`` command does both).
     """
     ctx = ctx or Context(training_without(dataset, split), dataset.catalog.n_items)
-    gens = make_generators(spec.generators, ctx, settings.candidates, resources_of(dataset))
+    gens = generators or make_generators(spec.generators, ctx, settings.candidates, resources_of(dataset))
     names = [g.name for g in gens]
     pool = build_candidates(
         gens, split.queries, settings.candidates, (split.hidden_offsets, split.hidden_items)

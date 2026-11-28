@@ -134,10 +134,27 @@ decides (the hourly upload slot is shared by the team).
 time caffeinate -i python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml
 ```
 
-Tries each value of `tuning.params` in `configs/mac_m4pro.yaml` **one at a time** (n_cand, cooc_a/b/c) on the
+Tries each value of `tuning.level1_params` in `configs/mac_m4pro.yaml` **one at a time** (n_cand, cooc_a/b/c) on the
 validation split only; no submission is written. Roughly 2–4 minutes per variant (12 variants). It prints a
 table of Val-B scores, best first, and logs every variant to `outputs/experiments.csv` (`tune1:...`).
 Report the table. Do not edit the presets yourself: the team decides what to keep.
+
+### Level 2 tuning (ready; run **after** level 2)
+
+```bash
+time caffeinate -i python -m deezer_apc tune --level 2 --config configs/mac_m4pro.yaml
+```
+
+Tries each value of `tuning.level2_params` in `configs/mac_m4pro.yaml` one at a time: `ease_top` 30k,
+`ease_lambda` 200 / 1000, title encoder `title_k` 10 / 60 and `title_min_sim` 0.2 / 0.5, kNN betas, `cooc_a`
+0.8, `n_cand` 300 (13 variants + the current settings). To stay affordable it scores a fixed subsample of
+4,000 validation playlists (`tuning.max_val_playlists`), reuses the generators a variant does not change, and
+reuses the blend weights of the last level-2 run (`weights from the last level-2 run` in the header; if it
+says `configured weights`, level 2 has not run on this split). Expected: ~3–5 min per variant, about
+50–70 min in total; EASE 30k needs ~4 GB more RAM for about a minute. No submission is written.
+
+Report the table (best first). The scores are on the 4,000-playlist subsample: compare variants with each
+other (and with `current settings`), not with the 0.1671 of the full level-2 run.
 
 ### M4 — level 2 modern ensemble (ready)
 

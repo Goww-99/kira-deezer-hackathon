@@ -53,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     bs.add_argument("--rebuild", action="store_true", help="replace the frozen split (team agreement only!)")
     run = with_config(sub.add_parser("run", help="run a level end to end and write a submission"))
     run.add_argument("--level", type=int, choices=[1, 2, 3, 4], required=True)
-    tune = with_config(sub.add_parser("tune", help="try tuning.params one at a time on validation (no CSV)"))
+    tune = with_config(sub.add_parser("tune", help="try tuning.level<N>_params one at a time (no CSV)"))
     tune.add_argument("--level", type=int, choices=[1, 2], required=True)
     check = with_config(sub.add_parser("check-submission", help="validate a submission CSV"))
     check.add_argument("path")
