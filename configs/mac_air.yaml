@@ -9,9 +9,15 @@ candidates:
   cooc_b: 3.0                  # tune 1 on the M4 Pro: +0.0045 Val-B
   ease_top: 15000              # EASE inversion is the RAM peak (15k -> ~2.7 GB)
   svd_top: 150000
+tuning:
+  level5_params:               # tune --level 5: recall focus (Recall is worth ~2x NDCG in the harmonic mean now)
+    ranking.lgbm_truncation_level: [100, 200]
+    ranking.catboost_loss: [QuerySoftMax, PairLogit]
+    ranking.catboost_metric: ["RecallAt:top=50"]
 ranking:
   max_neg: 100
   lgbm_objective: lambdarank   # tune 5 on the M4 Pro: rank_xendcg stalls LightGBM at iteration 1 on level-5 rows
+  fixed_choice: {title_only: blend}   # level 5 + SASRec, Air level 5, tune 5: blend best on title_only in Val-B
   per_scenario: true           # tune 3: keeps title_only at the blend level
   catboost_depth: 6
   catboost_iterations: 1000

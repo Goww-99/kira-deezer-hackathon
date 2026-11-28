@@ -265,9 +265,30 @@ def test_level5_reuses_artifacts_and_tune5(synthetic_config) -> None:
     assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # frames reused, not rebuilt
     assert second.reports["blend"].score == pytest.approx(first.reports["blend"].score)
     assert "per-scenario choice" in second.reports
+    zoo = run_level5(load_settings(synthetic_config, [*base, "ranking.zoo=[{lgbm_num_leaves: 7}]"]))
+    assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # zoo = ranker only: frames reused
+    assert (
+        {"zoo0", "all models"} <= set(zoo.reports)
+        and "VERDICT" in zoo.text
+        and "lgbm_num_leaves=7" in zoo.text
+    )
+    final = [
+        *base,
+        "plus.tag=_final",
+        "plus.generators=[pop, title, cooc, rp3, svd]",
+        "candidates.svd_top=300",
+        "candidates.svd_factors=8",
+        "plus.ranker_playlists=100",
+    ]
+    tagged = run_level5(load_settings(synthetic_config, final))
+    assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # the tagged run has its own folder
+    assert (
+        folder.parent / "level5_final" / "val_frame.parquet"
+    ).exists() and "svd" in tagged.candidate_recall.columns
     tuned = load_settings(synthetic_config, [*base, "tuning.level5_params={ranking.lgbm_num_leaves: [7]}"])
     out = run_tuning(tuned, 5)
     assert set(out.reports) == {"current settings", "ranking.lgbm_num_leaves=7"}
+    assert "Recall@k per scenario" in out.text and "R@200" in out.text and "pool" in out.text
     with pytest.raises(Exception, match="max_neg"):
         variants(load_settings(synthetic_config, ["tuning.level5_params={ranking.max_neg: [10]}"]), 5)
 
@@ -353,3 +374,19 @@ def test_level5_sasrec_features_on_saved_frames(synthetic_config) -> None:
     assert len(list(folder.glob("sasrec_plus_*.pt"))) == 1
     assert {"s_sasrec", "c_sasrec"} <= set(result.importance.index) | {"s_sasrec", "c_sasrec"}
     assert result.submission.rows == 50 * 36
+
+
+def test_audio_study(synthetic_config) -> None:
+    from deezer_apc.pipelines.audio_study import run_audio_study
+
+    settings = load_settings(
+        synthetic_config,
+        ["study.audio_rows=200", "study.queries=40", "study.dims=[2, 4]", "study.k=10", "study.artist_k=5"],
+    )
+    result = run_audio_study(settings)
+    table = result.table
+    reference = table[table["variant"].str.startswith("organisers")]
+    assert reference["overlap@10"].iloc[0] == 1.0  # the reference finds itself
+    assert len(table) == 1 + 3 * 2
+    assert table["overlap@10"].between(0, 1).all()
+    assert "centred PCA -> int8 (fix)" in result.text

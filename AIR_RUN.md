@@ -83,6 +83,55 @@ caffeinate -i python -m deezer_apc run --level 6 --config configs/mac_air.yaml
 Memory: run 5 is expected to peak around 10–11 GB (round 1 with 15k: 8.8 GB). If it gets tight, stop and add
 `--set plus.chunk_playlists=1500`; nothing else changes.
 
+### Round 3 — recall focus + audio study (after round 2)
+
+Leaderboard (level 5): NDCG 0.234, Recall 0.166. A Recall point is worth about 2x an NDCG point in the score.
+Tune 5 runs on the 25k frames from round 2 (no rebuild); the audio study only reads audio.
+
+```bash
+git pull
+caffeinate -i python -m deezer_apc tune --level 5 --config configs/mac_air.yaml   --set plus.tag=_r25k --set plus.ranker_playlists=25000 --set plus.ranker_seed=8
+caffeinate -i python -m deezer_apc audio-study --config configs/mac_air.yaml
+```
+
+| # | Run | Time on the Air (estimate) |
+|---|---|---|
+| 7 | tune 5: 6 variants (truncation 100 / 200, CatBoost QuerySoftMax / PairLogit, early stop on Recall@50) | 60–80 min |
+| 8 | audio study (128 / 256 / 512 dims vs the full vectors) | 10–20 min, ~3 GB |
+
+Report: the tune table with the `[NDCG …, Recall …]` lines, the `Recall@k on Val-B` lines, the per-scenario
+Recall@k table, and the whole audio-study table.
+
+### FINAL RUN on the Air (after round 3) — no rebuild
+
+It retrains the 25k level-5 ranker with everything cheap that worked: SASRec features, seed bagging and a model
+zoo of the best recall variants. The frames from round 2 are reused. The run ends with a **VERDICT** line:
+`NEW BEST … -> submit <file>` only if it beats this Air's best earlier level-5/6 Val-B by more than 0.001,
+otherwise `NOT better -> keep …`. Never upload a run whose verdict is NOT better.
+
+**Fill in from the earlier reports (rules):**
+
+| Part | Rule | If the rule fails |
+|---|---|---|
+| `ranking.zoo` | the **2 best round-3 tune-5 variants by Recall** whose overall score is ≥ current settings − 0.0005, as overrides, e.g. `{catboost_loss: QuerySoftMax}` | fewer entries (0–1) |
+| `plus.sasrec_features=true` + `sequence.epochs=10` | **yes**: on the M4 Pro it gave +0.0014 (0.1937 -> 0.1951), every seeded scenario up | |
+
+```bash
+git pull
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml \
+  --set plus.tag=_r25k --set plus.ranker_playlists=25000 --set plus.ranker_seed=8 \
+  --set ranking.lgbm_bag=3 --set ranking.catboost_bag=2 \
+  --set "ranking.zoo=[{<best recall variant>}, {<second>}]" \
+  --set plus.sasrec_features=true --set sequence.epochs=10
+```
+
+- **Time:** about 1.5–2.5 h. SASRec (10 epochs on the Air's GPU) ~45–75 min, capped at 3 h by the preset;
+  rankers ~1 h (LightGBM × 3, CatBoost × 2, zoo).
+- **Check:** `level 5: reusing saved feature frames`; the Val-B table now also has `zoo0`, `zoo1`, `all models`;
+  the `model zoo:` lines; the **VERDICT** line.
+- **Report** as `run_reports/2026-11-29_final_mac_air.md`: the full command used, the Val-B table, NDCG / Recall of
+  the chosen model, the verdict line, time and peak memory.
+
 ## 3. What to check
 
 - **Run 1:** the test scenarios found must be exactly 702 / 682 / 710 / 722 / 3,500 / 684.

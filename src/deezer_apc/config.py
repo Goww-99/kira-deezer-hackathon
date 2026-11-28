@@ -40,6 +40,7 @@ class DataSettings:
     duckdb_threads: int | None = None
     audio_dim: int | None = 128
     audio_fit_rows: int = 200_000
+    audio_center: bool = False
     audio_batch_rows: int = 50_000
 
 
@@ -212,8 +213,13 @@ class RankingSettings:
     catboost_iterations: int = 1500
     catboost_depth: int = 8
     catboost_learning_rate: float = 0.06
+    catboost_loss: str = "YetiRank"
+    catboost_metric: str = "NDCG:top=50"
     importance_top: int = 25
     lgbm_bag: int = 1
+    catboost_bag: int = 1
+    zoo: list[dict] = field(default_factory=list)
+    fixed_choice: dict[str, str] = field(default_factory=dict)
     per_scenario: bool = False
 
 
@@ -241,6 +247,22 @@ class SequenceSettings:
 
 
 @dataclass(frozen=True)
+class StudySettings:
+    """``audio-study``: how much the audio projection + int8 re-quantisation keep of the organisers' vectors.
+
+    ``audio_rows`` tracks are sampled among the ``candidates.emb_top`` most played training tracks (the tracks
+    audio kNN searches); the first ``queries`` of them are queries; neighbours are compared at ``k``.
+    """
+
+    audio_rows: int = 100_000
+    queries: int = 1_000
+    dims: list[int] = field(default_factory=lambda: [128, 256, 512])
+    k: int = 50
+    artist_k: int = 10
+    query_chunk: int = 250
+
+
+@dataclass(frozen=True)
 class OutputSettings:
     """Where submissions and the experiment log are written."""
 
@@ -248,6 +270,7 @@ class OutputSettings:
     submissions_dir: str = "outputs/submissions"
     experiments_csv: str = "outputs/experiments.csv"
     include_controls: bool = False
+    champion_margin: float = 0.001
 
 
 @dataclass(frozen=True)
@@ -266,6 +289,7 @@ class Settings:
     ensemble: EnsembleSettings = field(default_factory=EnsembleSettings)
     ranking: RankingSettings = field(default_factory=RankingSettings)
     sequence: SequenceSettings = field(default_factory=SequenceSettings)
+    study: StudySettings = field(default_factory=StudySettings)
     output: OutputSettings = field(default_factory=OutputSettings)
 
     @property

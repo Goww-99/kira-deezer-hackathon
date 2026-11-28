@@ -112,6 +112,38 @@ def evaluate_frame(frame: pd.DataFrame, score_col: str, split: ValidationSplit) 
     return summarise(ndcg, hits_all / n_hidden, split.queries.scenarios)
 
 
+def recall_at_k(
+    frame: pd.DataFrame, score_col: str, split: ValidationSplit, ks: tuple[int, ...]
+) -> pd.DataFrame:
+    """Recall@k of a ranked candidate frame for several ``k`` plus pool recall (all candidates), per scenario.
+
+    Shows where the hits sit: Recall@50 is what counts; hits at ranks 51..k are near misses a better ranking
+    could pull up; ``pool`` (every candidate) is the ceiling of any ranking of this pool. Index: scenarios in
+    test order, then ``overall``; columns ``R@k`` ... and ``pool``.
+    """
+    codes, uniques = pd.factorize(frame[PLAYLIST_ID].to_numpy())
+    order = np.lexsort((-frame[score_col].to_numpy(), codes))
+    sorted_codes = codes[order]
+    rank = positions_in_runs(sorted_codes)
+    labels = frame[LABEL].to_numpy()[order].astype(np.float64)
+    position = pd.Index(uniques).get_indexer(split.queries.ids)
+    found = position >= 0
+    n_hidden = split.n_hidden.astype(np.float64)
+    columns = {}
+    for name, keep in [*((f"R@{k}", rank < k) for k in ks), ("pool", np.ones(len(rank), bool))]:
+        hits = np.bincount(sorted_codes[keep], weights=labels[keep], minlength=len(uniques))
+        all_hits = np.zeros(len(split))
+        all_hits[found] = hits[position[found]]
+        columns[name] = all_hits / n_hidden
+    per = pd.DataFrame(columns)
+    per["scenario"] = [str(s) for s in split.queries.scenarios]
+    table = per.groupby("scenario").mean()
+    order_s = [str(s) for s in EVALUATED_SCENARIOS if str(s) in table.index]
+    table = table.loc[order_s + [s for s in table.index if s not in order_s]]
+    table.loc["overall"] = per.drop(columns="scenario").mean()
+    return table
+
+
 def summarise(ndcg: np.ndarray, recall: np.ndarray, scenarios: np.ndarray) -> ScoreReport:
     """Aggregate per-playlist values into a :class:`ScoreReport` (scenario rows in test order)."""
     frame = pd.DataFrame({"scenario": [str(s) for s in scenarios], "ndcg": ndcg, "recall": recall})

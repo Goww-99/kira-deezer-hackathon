@@ -72,6 +72,9 @@ def dataset_fingerprint(settings: Settings) -> dict[str, Any]:
         "restrict_catalog": d.restrict_catalog,
         "audio_dim": d.audio_dim if d.use_audio else None,
         "audio_fit_rows": d.audio_fit_rows if d.use_audio else None,
+        **(
+            {"audio_center": True} if d.use_audio and d.audio_center else {}
+        ),  # absent = old caches stay valid
         "min_playlist_tracks": d.min_playlist_tracks,
     }
 
@@ -126,6 +129,28 @@ def read_raw_dataset(settings: Settings) -> Dataset:
         "no" if audio is None else f"dim {audio.dim}",
     )
     return Dataset(catalog, train, test, collab, audio, stats)
+
+
+def read_audio_for(settings: Settings, song_ids: np.ndarray) -> embeddings.Embeddings:
+    """Raw (unprojected) audio embeddings of ``song_ids``, rows aligned (``has`` False if absent)."""
+    import pandas as pd
+
+    files = dataset_files(Path(settings.data.raw_dir), AUDIO)
+    wanted = pd.DataFrame({"song_id": np.asarray(song_ids).astype(str), "pos": np.arange(len(song_ids))})
+    con = _connect(settings)
+    try:
+        con.register("wanted", wanted)
+        table = _to_arrow(
+            con.sql(
+                f"""SELECT w.pos, a.audio_embedding AS e, CAST(a.audio_embedding_scale AS FLOAT) AS s
+                    FROM {_source(files)} a JOIN wanted w ON CAST(a.song_id AS VARCHAR) = w.song_id
+                    QUALIFY row_number() OVER (PARTITION BY w.pos) = 1"""
+            )
+        )
+    finally:
+        con.close()
+    part = embeddings.from_arrow(table["e"], table["s"])
+    return embeddings.scatter(part, table["pos"].to_numpy().astype(np.int64), len(song_ids))
 
 
 def _connect(settings: Settings) -> duckdb.DuckDBPyConnection:
@@ -291,7 +316,7 @@ def _read_audio(
     d = settings.data
     src = _source(files)
     n_rows = con.sql(f"SELECT count(*) FROM {src}").fetchall()[0][0]
-    projection = None
+    projection, mean = None, None
     if d.audio_dim:
         sample = _to_arrow(
             con.sql(
@@ -301,7 +326,11 @@ def _read_audio(
         )
         fitted = embeddings.from_arrow(sample["e"], sample["s"])
         if fitted.dim > d.audio_dim:
-            projection = embeddings.fit_projection(fitted.vectors(np.flatnonzero(fitted.has)), d.audio_dim)
+            vectors = fitted.vectors(np.flatnonzero(fitted.has))
+            if d.audio_center:
+                mean = vectors.mean(axis=0)
+                vectors = vectors - mean
+            projection = embeddings.fit_projection(vectors, d.audio_dim)
             log.info(
                 "audio: projecting %d -> %d dims (fitted on %s tracks)",
                 fitted.dim,
@@ -319,7 +348,7 @@ def _read_audio(
     for batch in _batches(query, int(d.audio_batch_rows)):
         part = embeddings.from_arrow(batch.column("e"), batch.column("s"))
         if projection is not None:
-            part = embeddings.project(part, projection)
+            part = embeddings.project(part, projection, mean)
         if arrays is None:
             arrays = embeddings.empty(n_items, part.dim).to_arrays()
         index = batch.column("idx").to_numpy().astype(np.int64)

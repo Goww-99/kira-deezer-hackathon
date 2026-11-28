@@ -50,7 +50,13 @@ from deezer_apc.data.dataset import Dataset
 from deezer_apc.data.loader import load_dataset
 from deezer_apc.domain.types import PART, PLAYLIST_ID, Playlists, ValidationSplit, concat_playlists
 from deezer_apc.evaluation.metrics import ScoreReport
-from deezer_apc.evaluation.reports import compare_reports, format_report, log_experiment
+from deezer_apc.evaluation.reports import (
+    champion_verdict,
+    compare_reports,
+    format_report,
+    log_experiment,
+    previous_best,
+)
 from deezer_apc.features.pair_features import add_pair_features
 from deezer_apc.features.ranker_features import add_features, feature_columns
 from deezer_apc.logging_utils import get_logger, timed
@@ -143,6 +149,7 @@ def run_level5(settings: Settings) -> Level5Result:
     reports, choice = rc.assess(settings, art.val_frame, frozen.split, holdout, models, features, fallback)
     importance = lgbm.importance(models.lgbm[0], features, settings.ranking.importance_top)
     chosen = max(reports, key=lambda k: reports[k].score)
+    previous = previous_best(settings.output.experiments_csv, settings.profile, frozen.split_id, (LEVEL, 6))
     log_experiment(
         settings.output.experiments_csv,
         level=LEVEL,
@@ -165,6 +172,11 @@ def run_level5(settings: Settings) -> Level5Result:
         rc.score(test_frame, models, features)
         column = rc.apply_choice(test_frame, chosen, choice)
         check = write_ranked(settings, test_frame, column, dataset, art.pop_full, LEVEL)
+    verdict = champion_verdict(
+        reports[chosen].score, previous, settings.output.champion_margin, str(check.path)
+    )
+    log.info("%s", verdict)
+    zoo = [f"  zoo{i}: {desc}" for i, (desc, _) in enumerate(models.zoo)]
     text = "\n\n".join(
         [
             format_split_table(frozen),
@@ -176,6 +188,8 @@ def run_level5(settings: Settings) -> Level5Result:
             "LightGBM feature importance (share of gain):\n" + importance.round(4).to_string(),
             f"submission: {check.path} | {check.rows:,} rows | {check.evaluated_playlists:,} evaluated + "
             f"{check.control_playlists:,} control playlists",
+            *(["model zoo:\n" + "\n".join(zoo)] if zoo else []),
+            verdict,
         ]
     )
     return Level5Result(reports, chosen, importance, recall, check, frozen.split_id, text)
@@ -264,7 +278,11 @@ def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split:
         "format": ARTIFACTS_FORMAT,
         "split_id": frozen.split_id,
         "ranker_ids": hashlib.md5("\n".join(ranker_split.queries.ids).encode("utf-8")).hexdigest()[:10],
-        "candidates": s["candidates"],
+        "candidates": {
+            k: v
+            for k, v in s["candidates"].items()
+            if not (k.startswith("svd_") and "svd" not in settings.plus.generators)
+        },
         "plus": plus,
         "start_weights": s["level2"]["weights"],
         "tuning": {k: s["tuning"][k] for k in ("grid", "rounds", "max_playlists")},
