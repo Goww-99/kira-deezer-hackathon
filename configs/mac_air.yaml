@@ -11,7 +11,7 @@ candidates:
   svd_top: 150000
 ranking:
   max_neg: 100
-  lgbm_objective: rank_xendcg  # tune 3 on the M4 Pro: best variant
+  lgbm_objective: lambdarank   # tune 5 on the M4 Pro: rank_xendcg stalls LightGBM at iteration 1 on level-5 rows
   per_scenario: true           # tune 3: keeps title_only at the blend level
   catboost_depth: 6
   catboost_iterations: 1000
