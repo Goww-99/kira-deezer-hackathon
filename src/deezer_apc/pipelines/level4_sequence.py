@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +31,7 @@ from deezer_apc.evaluation.reports import compare_reports
 from deezer_apc.logging_utils import get_logger, timed
 from deezer_apc.pipelines.common import fill_order, get_split, training_without
 from deezer_apc.pipelines.level3_ranker import Level3Result, run_ranker
-from deezer_apc.sequence.sasrec import SASRecModel, build_vocabulary
+from deezer_apc.sequence.sasrec import SASRecModel, build_vocabulary, model_identity
 from deezer_apc.submission.writer import fill_predictions
 
 log = get_logger(__name__)
@@ -88,7 +87,7 @@ class SASRecFeatures:
 
 def model_path(folder: Path, stem: str, settings: Settings) -> Path:
     """One file per SASRec configuration (``<stem>_<hash>.pt``), so tuned variants are kept side by side."""
-    seq = {k: v for k, v in asdict(settings.sequence).items() if k != "device"}
+    seq = model_identity(settings.sequence)  # runtime-only fields (batch sizes, device...) do not count
     digest = hashlib.md5(json.dumps(seq, sort_keys=True).encode("utf-8")).hexdigest()[:8]
     return folder / f"{stem}_{digest}.pt"
 

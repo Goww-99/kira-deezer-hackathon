@@ -31,6 +31,8 @@ log = get_logger(__name__)
 FUTURE, NEXT = "future", "next"
 MASKED_LOGIT = -1e9
 """Logit given to a sampled negative that equals the positive (removes it from the softmax)."""
+RUNTIME_FIELDS = frozenset({"device", "refit_full", "infer_batch", "score_chunk_rows"})
+"""Sequence settings that do not change the trained model (ignored when matching a saved model)."""
 GRAD_CLIP = 1.0
 WEIGHT_DECAY = 0.01
 EMB_INIT_STD = 0.02
@@ -53,6 +55,11 @@ def pick_device(requested: str) -> str:
     if mps is not None and mps.is_available():
         return "mps"
     return "cpu"
+
+
+def model_identity(settings: SequenceSettings) -> dict:
+    """The sequence settings that define a trained model (runtime-only fields removed)."""
+    return {k: v for k, v in asdict(settings).items() if k not in RUNTIME_FIELDS}
 
 
 def build_vocabulary(train: Playlists, n_items: int, settings: SequenceSettings) -> np.ndarray:
@@ -275,14 +282,14 @@ class SASRecModel:
     def load(
         cls, path: str | Path, settings: SequenceSettings, n_items: int, meta: dict
     ) -> SASRecModel | None:
-        """Model at ``path`` if it matches ``settings`` (not device), ``n_items`` and ``meta``, else None."""
+        """Model at ``path`` if its training settings, ``n_items`` and ``meta`` match, else None."""
         torch = _torch()
         path = Path(path)
         if not path.exists():
             return None
         blob = torch.load(path, map_location="cpu", weights_only=False)
-        wanted = {k: v for k, v in asdict(settings).items() if k != "device"}
-        saved = {k: v for k, v in blob["settings"].items() if k != "device"}
+        wanted = model_identity(settings)
+        saved = {k: v for k, v in blob["settings"].items() if k not in RUNTIME_FIELDS}
         if saved != wanted or blob["n_items"] != n_items or blob["meta"] != meta:
             log.info("SASRec: saved model at %s does not match the current settings/data: retraining", path)
             return None

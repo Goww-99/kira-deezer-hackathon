@@ -81,3 +81,13 @@ def test_save_load_roundtrip(tmp_path) -> None:
     other = SequenceSettings(**{**TINY.__dict__, "dim": 32})
     assert SASRecModel.load(path, other, N, {"split_id": "x"}) is None
     assert SASRecModel.load(tmp_path / "missing.pt", TINY, N, {}) is None
+
+
+def test_runtime_settings_do_not_invalidate_a_saved_model(tmp_path) -> None:
+    train = _train()
+    model = SASRecModel(build_vocabulary(train, N, TINY), N, TINY, seed=0).fit(train)
+    model.save(tmp_path / "m.pt", {"split_id": "x"})
+    runtime = SequenceSettings(
+        **{**TINY.__dict__, "infer_batch": 7, "score_chunk_rows": 11, "refit_full": True}
+    )
+    assert SASRecModel.load(tmp_path / "m.pt", runtime, N, {"split_id": "x"}) is not None
