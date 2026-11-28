@@ -185,8 +185,19 @@ def _level3_source(settings: Settings, dataset, frozen: FrozenSplit) -> Source:
     return Source("level3", val, test_ranks, holdout, reports[chosen])
 
 
-def _level5_source(settings: Settings, dataset, frozen: FrozenSplit, tag: str) -> Source:
+def level5_variant(settings: Settings, tag: str) -> Settings:
+    """Settings of the level-5 variant ``tag``, with the ranker split its frames were built on."""
     s = plus_ranking(replace(settings, plus=replace(settings.plus, tag=tag)))
+    path = level5_dir(s) / "artifacts.json"
+    if path.exists():
+        saved = cache.load_json(path).get("fingerprint", {}).get("plus", {})
+        built = {k: saved[k] for k in ("ranker_playlists", "ranker_seed") if k in saved}
+        s = replace(s, plus=replace(s.plus, **built))
+    return s
+
+
+def _level5_source(settings: Settings, dataset, frozen: FrozenSplit, tag: str) -> Source:
+    s = level5_variant(settings, tag)
     art = load_artifacts(s, frozen, get_ranker_split(s, dataset, frozen), strict=False)
     if art is None:
         raise MissingArtifactsError(

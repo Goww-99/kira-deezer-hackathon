@@ -316,6 +316,8 @@ def test_level6_ensemble(synthetic_config) -> None:
     planb = [
         *fast,
         "plus.tag=_planb",
+        "plus.ranker_playlists=100",  # other ranker split: level 6 must read it from the saved frames
+        "plus.ranker_seed=8",
         "candidates.svd_top=300",
         "candidates.svd_factors=8",
         "plus.generators=[pop, title, cooc, item_knn, rp3, svd]",
@@ -323,6 +325,8 @@ def test_level6_ensemble(synthetic_config) -> None:
     run_level5(load_settings(synthetic_config, planb))
     result = run_level6(load_settings(synthetic_config, [*fast, "ensemble.plus_tags=['', _planb]"]))
     assert {"level3", "level5", "level5_planb", "ensemble"} <= set(result.reports)
+    cache_dir = load_settings(synthetic_config, fast).cache_dir
+    assert (cache_dir / "ranker_split").is_dir() and (cache_dir / "ranker_split_planb").is_dir()
     assert result.submission.rows == 50 * 36
     assert sum(result.weights.values()) > 0
 

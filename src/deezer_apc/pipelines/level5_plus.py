@@ -232,9 +232,12 @@ class SASRecPlus:
 
 
 def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) -> ValidationSplit:
-    """The extra ranker-training split (built once, reused while data, sizes and validation split match)."""
+    """The extra ranker-training split (built once, reused while data, sizes and validation split match).
+
+    Saved per ``plus.tag`` (``ranker_split<tag>/``), so variants with other sizes / seeds do not clash.
+    """
     p = settings.plus
-    folder = settings.cache_dir / RANKER_SPLIT_DIR
+    folder = settings.cache_dir / f"{RANKER_SPLIT_DIR}{p.tag}"
     expected = {
         "n": p.ranker_playlists,
         "seed": p.ranker_seed,

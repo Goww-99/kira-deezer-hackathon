@@ -62,6 +62,27 @@ caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml -
 This adds SASRec scores to the saved level-5 frames, with no rebuild: about 10–35 min of SASRec training plus
 ~15 min of ranking.
 
+### Round 2 — bigger ranker training set (after runs 1–4)
+
+Round 1 on this Air: level 5 = **0.1924**, level 6 = the same (level 3 got weight 0). LightGBM was stuck at
+iteration 1 (old code). Round 2 trains a second level-5 ranker on **25,000** playlists (instead of 15,000),
+from a different random draw, and the ensemble combines the two Air rankers. The 15k frames are kept.
+
+```bash
+git pull                     # lambdarank fix + round-2 preset
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml \
+  --set plus.tag=_r25k --set plus.ranker_playlists=25000 --set plus.ranker_seed=8
+caffeinate -i python -m deezer_apc run --level 6 --config configs/mac_air.yaml
+```
+
+| # | Run | Time on the Air (estimate) | Output |
+|---|---|---|---|
+| 5 | level 5, tag `_r25k` | 1.5–2 h (new ranker split + all candidates rebuilt in `level5_r25k/`) | `submission_5` + saved features |
+| 6 | level 6 (preset: `level5` + `level5_r25k`, no level 3) | 35–50 min (both rankers retrained) | `submission_6` |
+
+Memory: run 5 is expected to peak around 10–11 GB (round 1 with 15k: 8.8 GB). If it gets tight, stop and add
+`--set plus.chunk_playlists=1500`; nothing else changes.
+
 ## 3. What to check
 
 - **Run 1:** the test scenarios found must be exactly 702 / 682 / 710 / 722 / 3,500 / 684.
@@ -73,6 +94,11 @@ This adds SASRec scores to the saved level-5 frames, with no rebuild: about 10�
   - Write down the chosen model's score: the M4 Pro reference is level 3 = **0.1826**.
 - **Run 4:** the table lists `level3`, `level5`, `ensemble` and the weights. Keep the **ensemble** if it
   beats both sources.
+
+- **Run 5:** `ranker split ...: 25,000 playlists`; LightGBM best iteration well above 1 (lambdarank). Compare
+  the chosen model with round 1's **0.1924**.
+- **Run 6:** the table lists `level5` (15k ranker, now with lambdarank), `level5_r25k` and `ensemble`, plus the
+  weights. Submit `submission_6` only if `ensemble` beats both; otherwise the better of the two level-5 files.
 
 Every run appends a line to `outputs/experiments.csv`.
 

@@ -20,5 +20,8 @@ plus:
   ranker_playlists: 15000      # half of the M4 Pro (RAM / time)
   chunk_playlists: 2500
   use_catboost: true
+ensemble:
+  include_level3: false        # Air level 6 (2026-11-28): weight 0 for level 3 (0.1824 vs level 5 0.1924)
+  plus_tags: ["", "_r25k"]     # Air-only ensemble: 15k-playlist ranker + 25k-playlist ranker (AIR_RUN.md round 2)
 sequence:
   device: mps
