@@ -12,12 +12,20 @@ _FORMAT = "%(asctime)s %(levelname)-5s %(name)s | %(message)s"
 _configured = False
 
 
+class _CurrentStdoutHandler(logging.StreamHandler):
+    """Writes to whatever ``sys.stdout`` is at emit time (survives notebooks / pytest swapping it)."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.stream = sys.stdout
+        super().emit(record)
+
+
 def setup_logging(level: int = logging.INFO) -> None:
     """Configure the root ``deezer_apc`` logger once (stdout, timestamps)."""
     global _configured
     if _configured:
         return
-    handler = logging.StreamHandler(sys.stdout)
+    handler = _CurrentStdoutHandler(sys.stdout)
     handler.setFormatter(logging.Formatter(_FORMAT, datefmt="%H:%M:%S"))
     root = logging.getLogger("deezer_apc")
     root.addHandler(handler)

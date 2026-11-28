@@ -92,15 +92,26 @@ def build_catalog(frame: pd.DataFrame) -> Catalog:
     Returns:
         The catalogue; artist / album codes come from the **ids** (never from names).
     """
-    song_ids = frame["song_id"].astype(object).to_numpy()
+    return catalog_from_columns(
+        frame["song_id"].astype(object).to_numpy(),
+        _codes(frame["artist_id"]),
+        _codes(frame["album_id"]),
+        frame["popularity_rank"].fillna(UNRANKED).to_numpy(np.int64),
+    )
+
+
+def catalog_from_columns(
+    song_ids: np.ndarray, artist: np.ndarray, album: np.ndarray, popularity_rank: np.ndarray
+) -> Catalog:
+    """Build a :class:`Catalog` from aligned arrays (ids sorted and unique; codes ``-1`` = missing)."""
     if len(song_ids) > 1 and not (song_ids[1:] > song_ids[:-1]).all():
         raise ValueError("metadata rows must be sorted by song_id with unique ids")
-    rank = frame["popularity_rank"].fillna(UNRANKED).to_numpy(np.int64)
+    rank = np.clip(np.asarray(popularity_rank, np.int64), UNRANKED, MAX_POPULARITY_RANK)
     return Catalog(
-        song_ids=song_ids,
-        artist=_codes(frame["artist_id"]),
-        album=_codes(frame["album_id"]),
-        popularity_rank=np.clip(rank, UNRANKED, MAX_POPULARITY_RANK).astype(np.int32),
+        song_ids=np.asarray(song_ids, dtype=object),
+        artist=np.asarray(artist, np.int32),
+        album=np.asarray(album, np.int32),
+        popularity_rank=rank.astype(np.int32),
     )
 
 

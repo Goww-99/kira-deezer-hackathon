@@ -1,11 +1,16 @@
-"""Dequantise int8 embeddings, L2-normalise them and keep the per-track scale.
+"""Quantised embeddings: kept as int8 codes, dequantised and L2-normalised on demand.
 
 Organisers' scheme: ``scale = max|x| / 127``, ``codes = round(x / scale)``; reconstruct with
-``vector = codes * scale``. An all-zero vector has scale 0. After L2 normalisation the scale is the only
-magnitude information left, so it is kept as a feature (``emb_scale`` / ``aud_scale``).
+``vector = codes * scale``. An all-zero vector has scale 0.
 
-Artefact ``<name>.npz``: ``vectors`` (n, d) float32 L2-normalised (zero rows where missing), ``has`` (n,)
-bool, ``scale`` (n,) float32 (0 where missing).
+Memory: the real catalogue has ~8.25 million tracks with 128-dim embeddings: 4.2 GB as float32 but 1 GB as
+int8. Because ``codes * scale / ||codes * scale|| = codes / ||codes||``, the L2-normalised vector is
+``codes * factor`` with ``factor = 1 / ||codes||`` per track, so we keep ``codes`` (int8) and ``factor`` and
+materialise float32 rows only when a model asks for them (:meth:`Embeddings.vectors`). The scale is kept as a
+feature (``emb_scale`` / ``aud_scale``): after normalisation it is the only magnitude information left.
+
+Artefact ``<name>.npz``: ``codes`` (n, d) int8 (zero rows where missing), ``factor`` (n,) float32,
+``has`` (n,) bool, ``scale`` (n,) float32 (0 where missing).
 """
 
 from __future__ import annotations
@@ -18,47 +23,52 @@ import pyarrow as pa
 from deezer_apc.logging_utils import get_logger
 
 log = get_logger(__name__)
+CHUNK_ROWS = 1_000_000
+"""Rows processed at once when converting, to bound temporary memory (~0.5 GB for d = 128)."""
 
 
 @dataclass(frozen=True, eq=False)
 class Embeddings:
-    """Per-track embedding matrix aligned on the catalogue index.
+    """Per-track embeddings aligned on the catalogue index.
 
     Attributes:
-        vectors: (n, d) float32, L2-normalised; zero rows where ``has`` is False.
+        codes: (n, d) int8 quantised codes; zero rows where ``has`` is False.
+        factor: (n,) float32, ``1 / ||codes||`` (0 where missing): normalised vector = codes * factor.
         has: (n,) bool, True when the track has a non-zero embedding.
         scale: (n,) float32 quantisation scale (0 where missing).
     """
 
-    vectors: np.ndarray
+    codes: np.ndarray
+    factor: np.ndarray
     has: np.ndarray
     scale: np.ndarray
 
     @property
     def dim(self) -> int:
         """Embedding dimension."""
-        return self.vectors.shape[1]
+        return self.codes.shape[1]
+
+    def __len__(self) -> int:
+        return len(self.codes)
+
+    def vectors(self, index: np.ndarray | None = None) -> np.ndarray:
+        """L2-normalised float32 vectors of rows ``index`` (all rows if ``None``: large on real data)."""
+        if index is None:
+            return self.codes.astype(np.float32) * self.factor[:, None]
+        return self.codes[index].astype(np.float32) * self.factor[index, None]
 
     def to_arrays(self) -> dict[str, np.ndarray]:
         """Arrays for ``np.savez``."""
-        return {"vectors": self.vectors, "has": self.has, "scale": self.scale}
+        return {"codes": self.codes, "factor": self.factor, "has": self.has, "scale": self.scale}
 
     @classmethod
     def from_arrays(cls, arrays: dict[str, np.ndarray]) -> Embeddings:
         """Inverse of :meth:`to_arrays`."""
-        return cls(arrays["vectors"], arrays["has"], arrays["scale"])
+        return cls(arrays["codes"], arrays["factor"], arrays["has"], arrays["scale"])
 
 
 def dequantise(codes: np.ndarray, scale: np.ndarray) -> np.ndarray:
-    """Reconstruct vectors: ``codes * scale`` row-wise.
-
-    Args:
-        codes: (n, d) integer codes in [-127, 127].
-        scale: (n,) float scales.
-
-    Returns:
-        (n, d) float32 vectors (e.g. code 64 with scale 0.02 -> 1.28).
-    """
+    """Reconstruct raw vectors: ``codes * scale`` row-wise (e.g. code 64 with scale 0.02 -> 1.28)."""
     return codes.astype(np.float32) * np.asarray(scale, np.float32)[:, None]
 
 
@@ -70,16 +80,21 @@ def l2_normalise(vectors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def from_codes(codes: np.ndarray, valid: np.ndarray, scale: np.ndarray) -> Embeddings:
-    """Build :class:`Embeddings` from dense codes, a validity mask and scales (invalid rows -> zero)."""
-    scale = np.where(valid, np.nan_to_num(np.asarray(scale, np.float32)), 0).astype(np.float32)
-    vectors, norms = l2_normalise(dequantise(codes, scale))
-    has = valid & (norms > 0)
-    vectors[~has] = 0
-    return Embeddings(vectors, has, np.where(has, scale, 0).astype(np.float32))
+    """Build :class:`Embeddings` from int8 codes, a validity mask and scales (invalid rows are zeroed)."""
+    codes = np.asarray(codes, np.int8)
+    scale = np.nan_to_num(np.asarray(scale, np.float32))
+    norms = np.zeros(len(codes), np.float32)
+    for start in range(0, len(codes), CHUNK_ROWS):
+        block = codes[start : start + CHUNK_ROWS].astype(np.float32)
+        norms[start : start + CHUNK_ROWS] = np.sqrt((block * block).sum(axis=1))
+    has = np.asarray(valid, bool) & (norms > 0) & (scale > 0)
+    codes[~has] = 0
+    factor = np.where(has, 1.0 / np.where(norms > 0, norms, 1.0), 0).astype(np.float32)
+    return Embeddings(codes, factor, has, np.where(has, scale, 0).astype(np.float32))
 
 
 def from_arrow(lists: pa.Array | pa.ChunkedArray, scales: pa.Array | pa.ChunkedArray) -> Embeddings:
-    """Vectorised conversion of an Arrow ``list<int8>`` column and its scale column.
+    """Convert an Arrow ``list<int8>`` column and its scale column (vectorised, bounded memory).
 
     Rows that are null, or whose length differs from the most common length, are treated as missing
     (a warning reports how many had an unexpected length).
@@ -96,21 +111,28 @@ def from_arrow(lists: pa.Array | pa.ChunkedArray, scales: pa.Array | pa.ChunkedA
     bad = int((present & ~valid).sum())
     if bad:
         log.warning("%d embeddings have a length different from %d: treated as missing", bad, dim)
-    offsets = lists.offsets.to_numpy()[:-1]
-    values = lists.values.fill_null(0).to_numpy(zero_copy_only=False)
+    offsets = lists.offsets.to_numpy()[:-1].astype(np.int64)
+    values = lists.values.fill_null(0).to_numpy(zero_copy_only=False).astype(np.int8, copy=False)
     codes = np.zeros((n, dim), np.int8)
     rows = np.flatnonzero(valid)
-    codes[rows] = values[offsets[rows, None] + np.arange(dim)]
+    starts = offsets[rows]
+    if len(rows) and np.array_equal(starts, starts[0] + np.arange(len(rows), dtype=np.int64) * dim):
+        codes[rows] = values[starts[0] : starts[0] + len(rows) * dim].reshape(
+            -1, dim
+        )  # contiguous: no gather
+    else:
+        for b in range(0, len(rows), CHUNK_ROWS):
+            r = rows[b : b + CHUNK_ROWS]
+            codes[r] = values[offsets[r, None] + np.arange(dim)]
     return from_codes(codes, valid, scale)
 
 
 def scatter(emb: Embeddings, index: np.ndarray, n_items: int) -> Embeddings:
     """Place embeddings of rows ``index`` into a full-size table of ``n_items`` rows (others missing)."""
-    vectors = np.zeros((n_items, emb.dim), np.float32)
-    has = np.zeros(n_items, bool)
-    scale = np.zeros(n_items, np.float32)
-    vectors[index], has[index], scale[index] = emb.vectors, emb.has, emb.scale
-    return Embeddings(vectors, has, scale)
+    codes = np.zeros((n_items, emb.dim), np.int8)
+    factor, has, scale = np.zeros(n_items, np.float32), np.zeros(n_items, bool), np.zeros(n_items, np.float32)
+    codes[index], factor[index], has[index], scale[index] = emb.codes, emb.factor, emb.has, emb.scale
+    return Embeddings(codes, factor, has, scale)
 
 
 def _combine(arr: pa.Array | pa.ChunkedArray) -> pa.Array:

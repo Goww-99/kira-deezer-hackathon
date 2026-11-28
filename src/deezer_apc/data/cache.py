@@ -5,11 +5,15 @@ Dataset cache layout (``<cache_dir>/<profile>/dataset/``):
 =====================  ==========================================================================
 ``manifest.json``      fingerprint (raw files + data settings) and :class:`LoadStats`
 ``catalog.parquet``    ``song_id, artist, album, popularity_rank`` (see :mod:`deezer_apc.data.catalog`)
-``collab.npz``         ``vectors, has, scale`` (see :mod:`deezer_apc.data.embeddings`)
+``collab.npz``         ``codes, factor, has, scale`` (see :mod:`deezer_apc.data.embeddings`)
 ``audio.npz``          same, only if audio was loaded
 ``<split>.npz``        playlists ``offsets, items, n_raw_tracks, has_title`` (split = train / test)
 ``<split>.parquet``    playlists ``playlist_id, title_raw, title, scenario`` (scenario only for test)
 =====================  ==========================================================================
+
+Validation split layout (``<cache_dir>/<profile>/validation/``): ``manifest.json`` (n_val, seed, hash of the
+training ids), ``queries.npz`` / ``queries.parquet`` (playlists layout above, seeds as items),
+``hidden.npz`` (``offsets, items``), ``parts.parquet`` (``playlist_id, part``).
 """
 
 from __future__ import annotations
@@ -25,11 +29,12 @@ from deezer_apc.data.catalog import Catalog
 from deezer_apc.data.dataset import Dataset, LoadStats
 from deezer_apc.data.embeddings import Embeddings
 from deezer_apc.domain.scenarios import Scenario
-from deezer_apc.domain.types import Playlists
+from deezer_apc.domain.types import Playlists, ValidationSplit
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 """Bump when the cached format or the loading logic changes, to invalidate old caches."""
 DATASET_DIR = "dataset"
+SPLIT_DIR = "validation"
 MANIFEST = "manifest.json"
 
 
@@ -131,3 +136,25 @@ def _load_playlists(folder: Path, name: str) -> Playlists:
         n_raw_tracks=arrays["n_raw_tracks"],
         scenarios=scenarios,
     )
+
+
+def save_split(folder: Path, split: ValidationSplit, manifest: dict[str, Any]) -> None:
+    """Write a validation split (manifest last, so a partial write is never reused)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / MANIFEST).unlink(missing_ok=True)
+    _save_playlists(folder, "queries", split.queries)
+    save_arrays({"offsets": split.hidden_offsets, "items": split.hidden_items}, folder / "hidden.npz")
+    save_frame(
+        pd.DataFrame({"playlist_id": split.queries.ids, "part": split.parts}), folder / "parts.parquet"
+    )
+    save_json(manifest, folder / MANIFEST)
+
+
+def load_split(folder: Path) -> tuple[ValidationSplit, dict[str, Any]] | None:
+    """Return ``(split, manifest)`` if a complete split exists in ``folder``, else ``None``."""
+    if not (folder / MANIFEST).exists():
+        return None
+    hidden = load_arrays(folder / "hidden.npz")
+    parts = load_frame(folder / "parts.parquet")["part"].astype(object).to_numpy()
+    split = ValidationSplit(_load_playlists(folder, "queries"), hidden["offsets"], hidden["items"], parts)
+    return split, load_json(folder / MANIFEST)

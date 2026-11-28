@@ -44,4 +44,4 @@ python -m deezer_apc run --level 1 --config configs/mac_m4pro.yaml
 ```
 
 ## Current milestone
-M0 and M1 done; next is M2 (HANDOVER §7). After each milestone, report: what changed, tests, Val-B per-scenario table, time and memory used.
+M0–M3 done (level 1 baseline); next is M4 (HANDOVER §7). After each milestone, report: what changed, tests, Val-B per-scenario table, time and memory used.

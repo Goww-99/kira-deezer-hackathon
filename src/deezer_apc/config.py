@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
-from typing import Any, get_type_hints
+from typing import Any, get_args, get_origin, get_type_hints
 
 import yaml
 
@@ -66,6 +66,25 @@ class CandidateSettings:
     title_smoothing: float = 5.0
 
 
+def _level1_weights() -> dict[str, dict[str, float]]:
+    return {
+        "default": {"cooc": 1.0, "title": 0.3, "pop": 0.05},
+        "title_only": {"title": 1.0, "pop": 0.1},
+        "title_1": {"cooc": 1.0, "title": 0.6, "pop": 0.05},
+    }
+
+
+@dataclass(frozen=True)
+class Level1Settings:
+    """Level 1 baseline: generators and fixed z-score blend weights per scenario.
+
+    ``weights`` maps a scenario key (or ``"default"``) to ``{generator: weight}``.
+    """
+
+    generators: list[str] = field(default_factory=lambda: ["pop", "title", "cooc"])
+    weights: dict[str, dict[str, float]] = field(default_factory=_level1_weights)
+
+
 @dataclass(frozen=True)
 class RankingSettings:
     """Learned rankers (level 3+)."""
@@ -113,6 +132,7 @@ class Settings:
     data: DataSettings = field(default_factory=DataSettings)
     validation: ValidationSettings = field(default_factory=ValidationSettings)
     candidates: CandidateSettings = field(default_factory=CandidateSettings)
+    level1: Level1Settings = field(default_factory=Level1Settings)
     ranking: RankingSettings = field(default_factory=RankingSettings)
     sequence: SequenceSettings = field(default_factory=SequenceSettings)
     output: OutputSettings = field(default_factory=OutputSettings)
@@ -202,6 +222,16 @@ def _build(cls: type, values: dict[str, Any], where: str) -> Any:
 
 def _coerce(value: Any, hint: Any, where: str) -> Any:
     """Light type check: ints accepted for floats, None only for optional fields."""
+    origin = get_origin(hint)
+    if origin is list:
+        if not isinstance(value, list):
+            raise ConfigError(f"{where} must be a list, got {value!r}")
+        return [_coerce(v, get_args(hint)[0], f"{where}[{i}]") for i, v in enumerate(value)]
+    if origin is dict:
+        if not isinstance(value, dict):
+            raise ConfigError(f"{where} must be a mapping, got {value!r}")
+        key_hint, value_hint = get_args(hint)
+        return {_coerce(k, key_hint, where): _coerce(v, value_hint, f"{where}.{k}") for k, v in value.items()}
     allowed = getattr(hint, "__args__", (hint,))
     if value is None:
         if type(None) in allowed:

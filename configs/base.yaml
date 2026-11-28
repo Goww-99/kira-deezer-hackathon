@@ -36,6 +36,13 @@ candidates:
   title_min_sim: 0.35          # minimum similarity for a title to be pooled
   title_smoothing: 5.0         # title track frequency = count / (n_playlists_with_title + smoothing)
 
+level1:                        # baseline: z-scores of each generator, weighted sum per scenario
+  generators: [pop, title, cooc]
+  weights:                     # scenario key or default -> {generator: weight}
+    default:    {cooc: 1.0, title: 0.3, pop: 0.05}
+    title_only: {title: 1.0, pop: 0.1}
+    title_1:    {cooc: 1.0, title: 0.6, pop: 0.05}
+
 ranking:
   max_neg: 150                 # negatives per playlist for ranker training
   use_catboost: true

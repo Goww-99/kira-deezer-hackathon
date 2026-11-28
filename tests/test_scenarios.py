@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from deezer_apc.domain.scenarios import (
@@ -47,5 +48,5 @@ def test_scenario_values_are_strings() -> None:
 def test_only_random_scenario_is_unordered() -> None:
     assert not is_ordered(Scenario.TITLE_25RAND)
     assert is_ordered(Scenario.TITLE_10)
-    assert Query(0, (1, 2), "x", Scenario.FIRST5).ordered
-    assert not Query(0, (1, 2), "x", Scenario.TITLE_25RAND).ordered
+    assert Query(0, np.array([1, 2]), "x", Scenario.FIRST5).ordered
+    assert not Query(0, np.array([1, 2]), "x", Scenario.TITLE_25RAND).ordered

@@ -12,16 +12,18 @@ from collections.abc import Sequence
 from deezer_apc.config import ConfigError, Settings, load_settings
 from deezer_apc.data.schema import SchemaError
 from deezer_apc.logging_utils import get_logger, setup_logging
+from deezer_apc.pipelines.common import SplitMismatchError
 from deezer_apc.pipelines.data_check import validate_data
+from deezer_apc.pipelines.level1_baseline import run_level1
+from deezer_apc.pipelines.submission_check import build_split_command, check_submission_file
+from deezer_apc.submission.writer import SubmissionError
 
 log = get_logger(__name__)
 
 # command -> milestone that implements it (HANDOVER §7)
 _PLANNED = {
-    "build-split": "M2",
-    "run": "M3 (level 1) - M6 (level 4)",
-    "check-submission": "M3",
-    "evaluate": "M2",
+    "run": "M4 (level 2) - M6 (level 4)",
+    "evaluate": "a later milestone (needs the official evaluator)",
 }
 
 
@@ -44,12 +46,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     vd = with_config(sub.add_parser("validate-data", help="check raw files and print data statistics"))
     vd.add_argument("--no-cache", action="store_true", help="re-read the raw files even if cached")
-    with_config(sub.add_parser("build-split", help="build and freeze the validation split"))
+    bs = with_config(sub.add_parser("build-split", help="build and freeze the validation split"))
+    bs.add_argument("--rebuild", action="store_true", help="replace the frozen split (team agreement only!)")
     run = with_config(sub.add_parser("run", help="run a level end to end and write a submission"))
     run.add_argument("--level", type=int, choices=[1, 2, 3, 4], required=True)
-    check = sub.add_parser("check-submission", help="validate a submission CSV")
+    check = with_config(sub.add_parser("check-submission", help="validate a submission CSV"))
     check.add_argument("path")
-    check.add_argument("--config", default="configs/base.yaml")
     ev = with_config(sub.add_parser("evaluate", help="score predictions on the validation split"))
     ev.add_argument("--official", metavar="CSV", help="compare with the official evaluator")
     sub.add_parser("show-config", help="print the merged settings").add_argument("--config", required=True)
@@ -71,13 +73,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "show-config":
         _print_settings(settings)
         return 0
+    try:
+        return _dispatch(args, settings)
+    except (SchemaError, SplitMismatchError, SubmissionError) as exc:
+        log.error("%s", exc)
+        return 1
+
+
+def _dispatch(args: argparse.Namespace, settings: Settings) -> int:
+    """Call the pipeline for one command; returns the exit code."""
     if args.command == "validate-data":
-        try:
-            _, text = validate_data(settings, use_cache=not args.no_cache)
-        except SchemaError as exc:
-            log.error("%s", exc)
-            return 1
-        print(text)
+        print(validate_data(settings, use_cache=not args.no_cache)[1])
+        return 0
+    if args.command == "build-split":
+        print(build_split_command(settings, rebuild=args.rebuild)[1])
+        return 0
+    if args.command == "check-submission":
+        check = check_submission_file(settings, args.path)
+        print(f"OK {check.path}: {check.rows:,} rows, {check.evaluated_playlists:,} evaluated playlists")
+        return 0
+    if args.command == "run" and args.level == 1:
+        print(run_level1(settings).text)
         return 0
     log.error("'%s' is not implemented yet (planned for %s)", args.command, _PLANNED[args.command])
     return 3

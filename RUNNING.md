@@ -65,29 +65,65 @@ time python -m deezer_apc validate-data --config configs/mac_m4pro.yaml
 Check:
 - It finishes without error. A `SchemaError` means the real files differ from the documented schema:
   report the full message.
-- **Test scenarios:** `found` should equal `expected` (702 / 682 / 710 / 722 / 3,500 / 684). About 128 rows in
-  `other` is normal (provenance control playlists). Any `<-- differs` line: report it.
+- **Test scenarios:** `found` should equal `expected` (702 / 682 / 710 / 722 / 3,500 / 684). `other` = 128 if
+  the control file `playlists_test_input-controls-v1.parquet` is in `playlists/test-input/` (rows from any file
+  with `control` in its name are treated as controls), otherwise 0. Any `<-- differs` line: report it.
+- **Sizes** (from `rules.md`): about 1,000,000 training playlists, ~8.25M catalogue tracks, embedding dim 128.
 - **Track occurrences found in metadata** (train and test): should be close to 100%.
 - Note the playlist-length distribution and "playlists long enough per scenario".
 
 Output to report: the full printed text, and the file `data/cache/mac_m4pro/data_summary.json`.
 
-### M2 — validation split (when pushed)
+### M2 — validation split (ready)
 
 ```bash
-python -m deezer_apc build-split --config configs/mac_m4pro.yaml    # ONCE; never again without asking
+time python -m deezer_apc build-split --config configs/mac_m4pro.yaml
 ```
 
-### M3 — level 1 baseline (when pushed)
+Builds the validation split **once** and freezes it in `data/cache/mac_m4pro/validation/` (later runs only load
+it; running the command again just prints it). Never use `--rebuild` unless the user says the team agreed.
+
+Check the printed table:
+- 10,000 playlists in total; `title_10` ≈ 5,000, each other scenario ≈ 1,000; A and B differ by at most 1.
+- `seeds` column exactly 0 / 1 / 5 / 10 / 10 / 25.
+- `hidden` (mean hidden tracks) > 0 everywhere. No warning like `only N eligible playlists` (that would mean
+  the training playlists are too short for a scenario: report it).
+- Note the split id (e.g. `validation split 3f9c...`): every experiment row records it.
+
+### M3 — level 1 baseline (ready)
 
 ```bash
 time python -m deezer_apc run --level 1 --config configs/mac_m4pro.yaml
 ```
-or open `notebooks/1_baseline.ipynb` and run all cells (same result). Check that the submission check prints
-`OK` with 350,000 rows (7,000 playlists × 50; control playlists may add rows) and that a new line was appended
-to `outputs/experiments.csv`.
+or open `notebooks/1_baseline.ipynb` and run all cells (same result). Expected on the M4 Pro: roughly
+10–25 minutes and a few GB of RAM (most of the time is the candidate loop over 10,000 validation + ~7,100
+test playlists; it logs progress every 2,000 playlists). Keep the Mac awake (plugged in, lid open or
+`caffeinate -i python -m deezer_apc run ...`): a sleeping laptop makes the run many times slower.
 
-Later levels follow the same pattern (`--level 2`, `--level 3`); the README will list them as they land.
+What it prints, and what to check:
+1. **Split table** — says `(frozen)` and the same split id as M2.
+2. **Candidate recall** (share of hidden tracks found by each generator and by the whole pool, per scenario):
+   - `title` is 0 for `first5` / `first10` (no title), `cooc` is 0 for `title_only` (no seeds). That is correct.
+   - `POOL` is the ceiling for every later level; it should be clearly above `pop` in every scenario.
+3. **Val-B comparison**: `popularity` vs `level 1 blend`, per scenario. Sanity checks:
+   - level 1 clearly above popularity overall and in **every** scenario, `title_only` included;
+   - `title_25rand` the best scenario; `title_only` the weakest, roughly half of `first5` / `first10`;
+   - `title_1` well above `title_only`.
+   Anything else (e.g. level 1 below popularity somewhere): report it.
+4. **Submission line**: `submission OK ... | 356,400 rows | 7,128 playlists (7,000 evaluated + 128 control)`
+   (exact counts depend on the download; evaluated must be 7,000). The file is in `outputs/submissions/`.
+5. `outputs/experiments.csv` has a new row (`level 1`, `1_baseline`, split id, scores per scenario).
+
+Validate any submission file again at any time:
+
+```bash
+python -m deezer_apc check-submission outputs/submissions/submission_1_<timestamp>.csv --config configs/mac_m4pro.yaml
+```
+
+Report: the full printed output, the `experiments.csv` row, time and peak memory. **Do not upload**; the user
+decides (the hourly upload slot is shared by the team).
+
+Later levels follow the same pattern (`--level 2`, `--level 3`); this section will list them as they land.
 
 ## 5. How to report back
 
@@ -125,7 +161,8 @@ into `Kartikeya`; after that, go back to `Kartikeya` (`git checkout Kartikeya &&
 
 ## 7. Things that are normal (don't report as bugs)
 
-- First `validate-data` run reads the raw files (about a minute); later runs load the cache in seconds.
+- First `validate-data` run reads the raw files (a few minutes for 1M playlists / 8.25M tracks); later runs
+  load the cache in seconds. The dataset cache takes a few GB under `data/cache/`.
 - Changing any `data.*` setting or re-downloading data rebuilds the dataset cache automatically.
 - "unexpected extra columns ... (ignored)" warnings.
 - Commands for milestones not pushed yet print `not implemented yet (planned for M<k>)` and exit with code 3.

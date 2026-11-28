@@ -54,19 +54,19 @@ def rank_col(generator: str) -> str:
     return f"r_{generator}"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Query:
     """What a generator sees for one playlist.
 
     Attributes:
         qid: position of the playlist in the query table (lets batch-prepared generators look up results).
-        seeds: internal track indices of the provided tracks, in playlist order.
+        seeds: (k,) int64 internal track indices of the provided tracks, in playlist order.
         title: normalised title (``""`` if none).
         scenario: detected scenario.
     """
 
     qid: int
-    seeds: tuple[int, ...]
+    seeds: np.ndarray
     title: str
     scenario: Scenario
 
@@ -118,39 +118,70 @@ class Playlists:
     def select(self, mask_or_index: np.ndarray) -> Playlists:
         """Sub-table for a boolean mask or an index array (order of the index array is kept)."""
         index = np.flatnonzero(mask_or_index) if mask_or_index.dtype == bool else np.asarray(mask_or_index)
-        lengths = self.lengths[index]
-        offsets = np.zeros(len(index) + 1, np.int64)
-        np.cumsum(lengths, out=offsets[1:])
-        starts = self.offsets[index]
-        gather = np.repeat(starts - offsets[:-1], lengths) + np.arange(offsets[-1])
+        offsets, items = _gather_csr(self.offsets, self.items, index)
         return Playlists(
             ids=self.ids[index],
             titles_raw=self.titles_raw[index],
             titles=self.titles[index],
             has_title=self.has_title[index],
             offsets=offsets,
-            items=self.items[gather],
+            items=items,
             n_raw_tracks=self.n_raw_tracks[index],
             scenarios=None if self.scenarios is None else self.scenarios[index],
         )
 
 
-@dataclass(frozen=True)
-class PlaylistSample:
-    """One validation playlist cut like a test playlist.
+@dataclass(frozen=True, eq=False)
+class ValidationSplit:
+    """Validation playlists cut like test playlists, with the tracks to predict.
 
     Attributes:
-        playlist_id: original training playlist id (string).
-        scenario: assigned scenario.
-        title: normalised title if the scenario shows it, else ``""``.
-        seeds: provided track indices (in playlist order).
-        hidden: tracks to predict (all other tracks of the playlist).
-        part: ``"A"`` (tuning / ranker training) or ``"B"`` (measurement).
+        queries: what a model sees, in the same form as the test input: ``items`` are the seeds, titles are
+            shown only for title scenarios, ``scenarios`` is set, ``ids`` are training playlist ids.
+        hidden_offsets: (n + 1,) int64 CSR offsets into ``hidden_items``.
+        hidden_items: int32 tracks to predict (all other known tracks of the playlist, in order).
+        parts: (n,) object array, ``"A"`` (tuning / ranker training) or ``"B"`` (measurement).
     """
 
-    playlist_id: str
-    scenario: Scenario
-    title: str
-    seeds: tuple[int, ...]
-    hidden: tuple[int, ...]
-    part: str
+    queries: Playlists
+    hidden_offsets: np.ndarray
+    hidden_items: np.ndarray
+    parts: np.ndarray
+
+    def __len__(self) -> int:
+        return len(self.queries)
+
+    @property
+    def n_hidden(self) -> np.ndarray:
+        """(n,) number of hidden tracks per playlist (``|T_p|``)."""
+        return np.diff(self.hidden_offsets)
+
+    def hidden(self, i: int) -> np.ndarray:
+        """Hidden tracks of playlist ``i`` (a view, int32)."""
+        return self.hidden_items[self.hidden_offsets[i] : self.hidden_offsets[i + 1]]
+
+    def select(self, mask_or_index: np.ndarray) -> ValidationSplit:
+        """Sub-split for a boolean mask or an index array."""
+        index = np.flatnonzero(mask_or_index) if mask_or_index.dtype == bool else np.asarray(mask_or_index)
+        offsets, items = _gather_csr(self.hidden_offsets, self.hidden_items, index)
+        return ValidationSplit(self.queries.select(index), offsets, items, self.parts[index])
+
+    def part(self, name: str) -> ValidationSplit:
+        """Only the playlists of part ``"A"`` or ``"B"``."""
+        return self.select(self.parts == name)
+
+
+def _gather_csr(offsets: np.ndarray, items: np.ndarray, index: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    lengths = np.diff(offsets)[index]
+    new_offsets = np.zeros(len(index) + 1, np.int64)
+    np.cumsum(lengths, out=new_offsets[1:])
+    gather = np.repeat(offsets[index] - new_offsets[:-1], lengths) + np.arange(new_offsets[-1])
+    return new_offsets, items[gather]
+
+
+def csr_from_lists(lists: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """``(offsets, items)`` from a list of int arrays."""
+    offsets = np.zeros(len(lists) + 1, np.int64)
+    np.cumsum([len(x) for x in lists], out=offsets[1:])
+    items = np.concatenate(lists).astype(np.int32) if lists else np.zeros(0, np.int32)
+    return offsets, items

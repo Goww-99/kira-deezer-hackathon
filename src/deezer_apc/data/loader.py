@@ -7,8 +7,11 @@ Design choices (HANDOVER §6 corrections 2, 3, 6):
 * ``song_id`` strings are mapped to catalogue indices **inside DuckDB** (unnest + join), and playlists come
   back as flat arrays (CSR), not one Python list per playlist.
 * Artist / album codes come from ``artist_id`` / ``album_id``; embedding scales are kept.
-* The test scenario is detected from the raw title and the raw number of tracks (before dropping tracks that
-  are unknown to the metadata), exactly as the organisers cut the playlists.
+* The test scenario is detected from the raw title and the raw number of tracks (before dropping tracks
+  that are unknown to the metadata), exactly as the organisers cut the playlists. Rows from a test file
+  whose name contains ``control`` (``playlists_test_input-controls-v1.parquet``) are provenance controls:
+  scenario ``other``, predicted but never evaluated.
+* Artist / album codes are computed in DuckDB, so the ~8 million id strings never become Python objects.
 """
 
 from __future__ import annotations
@@ -18,14 +21,15 @@ from typing import Any
 
 import duckdb
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 
 from deezer_apc.config import Settings
 from deezer_apc.data import cache, embeddings
-from deezer_apc.data.catalog import build_catalog
+from deezer_apc.data.catalog import catalog_from_columns
 from deezer_apc.data.dataset import Dataset, LoadStats
 from deezer_apc.data.schema import AUDIO, METADATA, TEST, TRAIN, dataset_files
-from deezer_apc.domain.scenarios import scenario_of
+from deezer_apc.domain.scenarios import Scenario, scenario_of
 from deezer_apc.domain.text import has_title, normalise_title
 from deezer_apc.domain.types import Playlists
 from deezer_apc.logging_utils import get_logger, timed
@@ -77,12 +81,10 @@ def read_raw_dataset(settings: Settings) -> Dataset:
     try:
         with timed(log, "select playlists"):
             n_train_files = _create_playlist_table(con, "train_sel", dataset_files(raw, TRAIN), settings)
-            _create_playlist_table(con, "test_sel", dataset_files(raw, TEST), None)
+            _create_playlist_table(con, "test_sel", dataset_files(raw, TEST), None, keep_source=True)
         with timed(log, "build catalogue"):
             n_meta, n_dup = _create_catalog_table(con, dataset_files(raw, METADATA), settings)
-            catalog = build_catalog(
-                con.sql("SELECT song_id, artist_id, album_id, popularity_rank FROM catalog ORDER BY idx").df()
-            )
+            catalog = _read_catalog(con)
             table = _to_arrow(con.sql("SELECT emb, emb_scale FROM catalog ORDER BY idx"))
             collab = embeddings.from_arrow(table["emb"], table["emb_scale"])
         with timed(log, "map playlists"):
@@ -137,10 +139,11 @@ def _quote(text: str) -> str:
     return text.replace("'", "''")
 
 
-def _source(files: list[Path]) -> str:
+def _source(files: list[Path], filename: bool = False) -> str:
     if not files:
         raise FileNotFoundError("no parquet files found (run validate-data for details)")
-    return "read_parquet([" + ", ".join(f"'{_quote(p.as_posix())}'" for p in files) + "])"
+    paths = ", ".join(f"'{_quote(p.as_posix())}'" for p in files)
+    return f"read_parquet([{paths}]{', filename = true' if filename else ''})"
 
 
 def _to_arrow(relation: duckdb.DuckDBPyRelation) -> pa.Table:
@@ -152,10 +155,15 @@ def _to_arrow(relation: duckdb.DuckDBPyRelation) -> pa.Table:
 
 
 def _create_playlist_table(
-    con: duckdb.DuckDBPyConnection, name: str, files: list[Path], settings: Settings | None
+    con: duckdb.DuckDBPyConnection,
+    name: str,
+    files: list[Path],
+    settings: Settings | None,
+    keep_source: bool = False,
 ) -> int:
-    """Create table ``name(row, playlist_id, title, tracks)``; returns the number of rows in the files."""
-    src = _source(files)
+    """Create table ``name(row, playlist_id, title, tracks, source_file)``; returns rows in the files."""
+    src = _source(files, filename=keep_source)
+    source = "CAST(filename AS VARCHAR)" if keep_source else "NULL::VARCHAR"
     n_in_files = con.sql(f"SELECT count(*) FROM {src} WHERE playlist_id IS NOT NULL").fetchall()[0][0]
     sample = ""
     if settings is not None and settings.data.train_sample:
@@ -165,9 +173,9 @@ def _create_playlist_table(
         )
     con.execute(
         f"""CREATE TEMP TABLE {name} AS
-        SELECT row_number() OVER (ORDER BY playlist_id) - 1 AS row, playlist_id, title, tracks
+        SELECT row_number() OVER (ORDER BY playlist_id) - 1 AS row, playlist_id, title, tracks, source_file
         FROM (SELECT CAST(playlist_id AS VARCHAR) AS playlist_id, CAST(title AS VARCHAR) AS title,
-                     CAST(tracks AS VARCHAR[]) AS tracks
+                     CAST(tracks AS VARCHAR[]) AS tracks, {source} AS source_file
               FROM {src} WHERE playlist_id IS NOT NULL {sample})"""
     )
     return int(n_in_files)
@@ -198,10 +206,26 @@ def _create_catalog_table(
     return int(n_rows), int(n_rows - n_unique)
 
 
+def _read_catalog(con: duckdb.DuckDBPyConnection):
+    """Catalogue arrays in index order; artist / album codes = dense rank of the id (-1 if missing)."""
+    cols = con.sql(
+        """SELECT song_id,
+                  CASE WHEN artist_id IS NULL THEN -1
+                       ELSE dense_rank() OVER (ORDER BY artist_id) - 1 END AS artist,
+                  CASE WHEN album_id IS NULL THEN -1
+                       ELSE dense_rank() OVER (ORDER BY album_id) - 1 END AS album,
+                  coalesce(popularity_rank, 0) AS popularity_rank
+           FROM catalog ORDER BY idx"""
+    ).fetchnumpy()
+    return catalog_from_columns(
+        np.asarray(cols["song_id"], dtype=object), cols["artist"], cols["album"], cols["popularity_rank"]
+    )
+
+
 def _read_playlists(con: duckdb.DuckDBPyConnection, name: str, test: bool) -> tuple[Playlists, int, int]:
     """Read playlist rows and mapped tracks; returns (playlists, raw occurrences, known occurrences)."""
     meta = con.sql(
-        f"SELECT playlist_id, title, coalesce(len(tracks), 0) AS n_raw FROM {name} ORDER BY row"
+        f"SELECT playlist_id, title, coalesce(len(tracks), 0) AS n_raw, source_file FROM {name} ORDER BY row"
     ).df()
     unnested = f"""SELECT row, unnest(tracks) AS song_id, generate_subscripts(tracks, 1) AS pos
                    FROM {name} WHERE tracks IS NOT NULL"""
@@ -227,11 +251,22 @@ def _read_playlists(con: duckdb.DuckDBPyConnection, name: str, test: bool) -> tu
         offsets=offsets,
         items=np.asarray(arrays["item"], np.int32),
         n_raw_tracks=n_raw,
-        scenarios=np.array([scenario_of(f, int(k)) for f, k in zip(flags, n_raw, strict=True)], dtype=object)
-        if test
-        else None,
+        scenarios=_scenarios(flags, n_raw, _is_control_file(meta["source_file"])) if test else None,
     )
     return playlists, int(n_raw.sum()), int(known)
+
+
+def _is_control_file(paths: pd.Series) -> np.ndarray:
+    """True for rows read from a file whose *name* (not folder) contains ``control``."""
+    return np.array([isinstance(p, str) and "control" in Path(p).name.lower() for p in paths], bool)
+
+
+def _scenarios(has_title: np.ndarray, n_raw: np.ndarray, is_control: np.ndarray) -> np.ndarray:
+    scen = [
+        Scenario.OTHER if c else scenario_of(bool(f), int(k))
+        for f, k, c in zip(has_title, n_raw, is_control, strict=True)
+    ]
+    return np.array(scen, dtype=object)
 
 
 def _read_audio(

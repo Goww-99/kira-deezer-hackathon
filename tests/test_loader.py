@@ -54,7 +54,7 @@ def test_titles_raw_and_normalised(dataset) -> None:
 
 
 def test_embeddings_and_popularity_aligned(dataset) -> None:
-    assert dataset.collab.vectors.shape == (N_TRACKS, 16)
+    assert dataset.collab.codes.shape == (N_TRACKS, 16)
     assert dataset.collab.has[1] == False  # noqa: E712 - the all-zero vector (row order = sorted ids)
     assert dataset.audio is not None and dataset.audio.has.mean() < 1.0
     assert dataset.catalog.is_unranked.any()
@@ -95,7 +95,43 @@ def test_cache_roundtrip_and_invalidation(synthetic_config) -> None:
     for name in ("ids", "titles", "offsets", "items", "n_raw_tracks", "has_title"):
         np.testing.assert_array_equal(getattr(second.test, name), getattr(first.test, name))
     assert list(second.test.scenarios) == list(first.test.scenarios)
-    np.testing.assert_array_equal(second.collab.vectors, first.collab.vectors)
+    np.testing.assert_array_equal(second.collab.vectors(), first.collab.vectors())
     assert second.stats == first.stats
     changed = load_dataset(load_settings(synthetic_config, ["data.train_sample=50"]))
     assert len(changed.train) == 50  # settings changed -> cache rebuilt, not reused
+
+
+def test_control_file_rows_are_other(synthetic_data, synthetic_config, tmp_path) -> None:
+    import shutil
+
+    import pyarrow as pa
+
+    from tests.synthetic import TEST_SCHEMA
+
+    raw = tmp_path / "raw_with_controls"
+    shutil.copytree(synthetic_data.raw_dir, raw)
+    controls = [
+        {"playlist_id": f"ctl{i}", "title": "looks normal", "tracks": synthetic_data.song_ids[:10]}
+        for i in range(4)
+    ]
+    pq.write_table(
+        pa.Table.from_pylist(controls, schema=TEST_SCHEMA),
+        raw / "playlists" / "test-input" / "playlists_test_input-controls-v1.parquet",
+    )
+    d = read_raw_dataset(load_settings(synthetic_config, [f"data.raw_dir={raw.as_posix()}"]))
+    scen = dict(zip(d.test.ids, d.test.scenarios, strict=True))
+    assert all(scen[f"ctl{i}"] is Scenario.OTHER for i in range(4))  # would be title_10 by clues alone
+    assert sum(s is Scenario.TITLE_10 for s in scen.values()) == 6
+
+
+def test_sql_codes_match_python_factorize(dataset, synthetic_data) -> None:
+    import pandas as pd
+
+    from deezer_apc.data.catalog import build_catalog
+
+    meta = pq.read_table(next((synthetic_data.raw_dir / "tracks").glob("*.parquet"))).to_pandas()
+    expected = build_catalog(meta.sort_values("song_id").reset_index(drop=True))
+    np.testing.assert_array_equal(dataset.catalog.artist, expected.artist)
+    np.testing.assert_array_equal(dataset.catalog.album, expected.album)
+    np.testing.assert_array_equal(dataset.catalog.popularity_rank, expected.popularity_rank)
+    assert isinstance(pd.Series(dataset.catalog.song_ids).iloc[0], str)
