@@ -71,6 +71,20 @@ POOL is above level 1 in every scenario (level 1: 0.117 / 0.220 / 0.212 / 0.207 
 6. **One test fails on this machine only:** `tests/test_config.py::test_paths_do_not_depend_on_working_directory`. `anchor_paths` uses `.resolve()`, which follows the `data/raw -> ../Dataset` symlink, so `raw_dir` resolves to `.../Dataset`. Loading still works. `os.path.normpath(root / p)` keeps the link name. 260/261 tests pass.
 7. **`.gitignore`:** the run machine keeps the extracted download in `/Dataset/` (linked as `data/raw`). Consider adding `/Dataset/` upstream.
 
+## Upload file (prepared 16:10, not uploaded yet)
+
+`outputs/submissions/submission_level2.csv` on the run machine is level 2, Val-B 0.1671, rebuilt from the
+organisers' template `example.csv`:
+- header `playlist_id,rank,track_id`, byte-identical to the template;
+- LF line endings, no BOM, no quotes, final newline;
+- **350,000 rows = the 7,000 test playlists only.** The 128 optional control playlists are removed so the row
+  count matches rules.md exactly;
+- every rule re-checked independently: all 7,000 test ids, 50 distinct tracks with ranks 1–50 per playlist, no
+  seed tracks, every `track_id` in the metadata. `check-submission` OK.
+
+Suggestion: give `write_submission` an option to leave out control playlists (e.g. `output.include_controls`),
+so the upload file comes straight out of `run`.
+
 ## Next on the run machine
 
 `2ebc450` (M5, level 3 ranker) is now on the branch. Its results will follow in a separate report.
