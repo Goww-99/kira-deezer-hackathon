@@ -3,7 +3,7 @@
 Team Kira — Unaite × Deezer Hackathon 2026, Data Challenge: playlist continuation (top 50 tracks per playlist).
 
 Package: `deezer_apc` (in `src/`). Plan, rules and architecture: [HANDOVER.md](HANDOVER.md) (source of truth)
-and [CLAUDE.md](CLAUDE.md). Background and the tested prototype: [reference/](reference/) (read-only).
+and [CLAUDE.md](CLAUDE.md). Running on the Mac with real data: [RUNNING.md](RUNNING.md). Background and the tested prototype: [reference/](reference/) (read-only).
 
 ## Status
 

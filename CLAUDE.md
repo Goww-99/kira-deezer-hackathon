@@ -1,5 +1,9 @@
 # CLAUDE.md — rules for this repository
 
+> **On the run machine (MacBook Pro M4 Pro that runs the pipeline on real data)?** Follow
+> [`RUNNING.md`](RUNNING.md) instead of the development rules below: run, check, report; small fixes only on
+> the `run-fixes` branch.
+
 Read `HANDOVER.md` fully before any work. It is the source of truth for the task, data, architecture and build order.
 
 Reading order: `HANDOVER.md` → `reference/docs/01_final_summary.md` → `reference/deezer_pipeline/README.md` and the
@@ -14,6 +18,13 @@ guide for the current level (`1_GUIDE.md` … `4_GUIDE.md`) → `reference/offic
 - Keep IDs as strings; integer indices are internal only.
 - Seeds from config for every random step.
 - Log every run to `outputs/experiments.csv` (level, profile, commit, overall + per-scenario Val-B score).
+
+## Before every push to `Kartikeya` (the run machine pulls it directly)
+- `git fetch` first: if `origin/run-fixes` has new commits, review and merge them before anything else.
+- `pytest -q`, `ruff check .`, `ruff format --check .` all clean.
+- Every implemented CLI command run once end to end on the synthetic data (tests cover this; add a test when a
+  command is added).
+- `README.md` status table and `RUNNING.md` §4 updated for the new milestone (commands + what to check).
 
 ## Never
 - Regenerate or edit the frozen validation split without asking.
