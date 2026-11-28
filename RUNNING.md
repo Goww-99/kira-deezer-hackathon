@@ -297,6 +297,33 @@ Report the table and the "model behind each row" list. To keep the winner(s): se
 `--set ranking....`) and re-run the level (`run --level 3` ~3 min; `run --level 5` reuses the saved features).
 No submission is written by `tune`.
 
+### Level 6 — ensemble of level 3 + level 5 (ready; on branch `Kartikeya_2`, after tune 5)
+
+Run order on the M4 Pro from now on: **tune 5 → level 6 → tune 4** (tune 4 last: SASRec added only +0.0002).
+
+```bash
+git fetch && git checkout Kartikeya_2 && git pull
+pip install -e ".[dev,text,rank]"
+caffeinate -i python -m deezer_apc run --level 6 --config configs/mac_m4pro.yaml
+```
+
+- **Inputs:** the level-2 pools and the level-5 features already on this Mac. Nothing is rebuilt: the level-3
+  and level-5 rankers are retrained from them (~3 min + ~10 min with CatBoost).
+- **What it does:** rank-averages the two rankers. A track one model did not propose counts as ranked last.
+  The weights are chosen on Val-A playlists that neither model trained on, then the result is reported on
+  Val-B. Writes `submission_6`.
+- **Expected:** ~20–40 min, peak RAM ~10 GB.
+- **If tune 5 shows `lambdarank` beats `rank_xendcg`** (LightGBM was stuck at best iteration 1 in level 5),
+  add `--set ranking.lgbm_objective=lambdarank`.
+
+Check / report:
+1. `ensemble weights (chosen on N untouched Val-A playlists)`: the weights and N.
+2. The Val-B table: `level3`, `level5` (should be ~0.1819 / ~0.1937) and `ensemble`. Submit `submission_6`
+   only if `ensemble` beats `level5`.
+3. Submission OK (350,000 rows).
+
+Afterwards switch back: `git checkout Kartikeya` (tune 4 and the rest of this file live there).
+
 Later levels: none planned (M7 = documentation).
 
 ## 5. How to report back
