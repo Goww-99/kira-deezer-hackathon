@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from deezer_apc.domain.grouping import as_index
 from deezer_apc.domain.scenarios import Scenario
 
 PLAYLIST_ID = "playlist_id"
@@ -117,7 +118,7 @@ class Playlists:
 
     def select(self, mask_or_index: np.ndarray) -> Playlists:
         """Sub-table for a boolean mask or an index array (order of the index array is kept)."""
-        index = np.flatnonzero(mask_or_index) if mask_or_index.dtype == bool else np.asarray(mask_or_index)
+        index = as_index(mask_or_index)
         offsets, items = _gather_csr(self.offsets, self.items, index)
         return Playlists(
             ids=self.ids[index],
@@ -162,7 +163,7 @@ class ValidationSplit:
 
     def select(self, mask_or_index: np.ndarray) -> ValidationSplit:
         """Sub-split for a boolean mask or an index array."""
-        index = np.flatnonzero(mask_or_index) if mask_or_index.dtype == bool else np.asarray(mask_or_index)
+        index = as_index(mask_or_index)
         offsets, items = _gather_csr(self.hidden_offsets, self.hidden_items, index)
         return ValidationSplit(self.queries.select(index), offsets, items, self.parts[index])
 

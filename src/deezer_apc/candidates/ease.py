@@ -11,7 +11,7 @@ import time
 
 import numpy as np
 
-from deezer_apc.candidates.base import SparseScores
+from deezer_apc.candidates.base import GeneratorBase, SparseScores
 from deezer_apc.candidates.context import Context
 from deezer_apc.config import CandidateSettings
 from deezer_apc.domain.types import Query
@@ -20,7 +20,7 @@ from deezer_apc.logging_utils import get_logger, memory_mb
 log = get_logger(__name__)
 
 
-class EASEGenerator:
+class EASEGenerator(GeneratorBase):
     """Sum of EASE item-item weights from the seeds; sparse output over the EASE tracks."""
 
     name = "ease"
@@ -47,9 +47,6 @@ class EASEGenerator:
             time.perf_counter() - start,
             memory_mb(),
         )
-
-    def prepare(self, queries: list[Query]) -> None:
-        """Nothing to prepare."""
 
     def score(self, query: Query) -> SparseScores | None:
         """``None`` when no seed is among the EASE tracks."""

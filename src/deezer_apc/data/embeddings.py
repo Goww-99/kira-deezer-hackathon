@@ -23,6 +23,8 @@ import pyarrow as pa
 from deezer_apc.logging_utils import get_logger
 
 log = get_logger(__name__)
+QUANT_MAX = 127
+"""Largest absolute int8 code of the organisers' quantisation."""
 CHUNK_ROWS = 1_000_000
 """Rows processed at once when converting, to bound temporary memory (~0.5 GB for d = 128)."""
 
@@ -129,9 +131,9 @@ def from_arrow(lists: pa.Array | pa.ChunkedArray, scales: pa.Array | pa.ChunkedA
 
 def quantise(vectors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Organisers' scheme: ``scale = max|x| / 127``, ``codes = round(x / scale)``; zero rows -> scale 0."""
-    scale = np.abs(vectors).max(axis=1) / 127.0 if vectors.size else np.zeros(len(vectors))
+    scale = np.abs(vectors).max(axis=1) / QUANT_MAX if vectors.size else np.zeros(len(vectors))
     safe = np.where(scale > 0, scale, 1.0)
-    codes = np.clip(np.rint(vectors / safe[:, None]), -127, 127).astype(np.int8)
+    codes = np.clip(np.rint(vectors / safe[:, None]), -QUANT_MAX, QUANT_MAX).astype(np.int8)
     return codes, scale.astype(np.float32)
 
 
@@ -154,12 +156,22 @@ def project(emb: Embeddings, projection: np.ndarray) -> Embeddings:
     return Embeddings(projected.codes, projected.factor, projected.has, np.where(projected.has, emb.scale, 0))
 
 
+def empty(n_items: int, dim: int) -> Embeddings:
+    """``n_items`` missing embeddings of dimension ``dim`` (zero codes, ``has`` False)."""
+    return Embeddings(
+        np.zeros((n_items, dim), np.int8),
+        np.zeros(n_items, np.float32),
+        np.zeros(n_items, bool),
+        np.zeros(n_items, np.float32),
+    )
+
+
 def scatter(emb: Embeddings, index: np.ndarray, n_items: int) -> Embeddings:
     """Place embeddings of rows ``index`` into a full-size table of ``n_items`` rows (others missing)."""
-    codes = np.zeros((n_items, emb.dim), np.int8)
-    factor, has, scale = np.zeros(n_items, np.float32), np.zeros(n_items, bool), np.zeros(n_items, np.float32)
-    codes[index], factor[index], has[index], scale[index] = emb.codes, emb.factor, emb.has, emb.scale
-    return Embeddings(codes, factor, has, scale)
+    arrays = empty(n_items, emb.dim).to_arrays()
+    for name, values in emb.to_arrays().items():
+        arrays[name][index] = values
+    return Embeddings.from_arrays(arrays)
 
 
 def _combine(arr: pa.Array | pa.ChunkedArray) -> pa.Array:

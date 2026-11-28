@@ -29,6 +29,7 @@ import pandas as pd
 
 from deezer_apc.data.catalog import MISSING_CODE, Catalog
 from deezer_apc.data.embeddings import Embeddings
+from deezer_apc.domain.grouping import within_group_rank
 from deezer_apc.domain.scenarios import EVALUATED_SCENARIOS
 from deezer_apc.domain.types import ITEM, LABEL, PART, PLAYLIST_ID, SCENARIO, Playlists, rank_col, score_col
 from deezer_apc.logging_utils import get_logger, memory_mb
@@ -111,7 +112,7 @@ def _generator_features(frame: pd.DataFrame, codes: np.ndarray, generators: list
     best = np.full(len(frame), np.inf, np.float32)
     for g in generators:
         scores = frame[score_col(g)].to_numpy()
-        ranks = within_rank(codes, scores)
+        ranks = within_group_rank(codes, scores)
         frame[rank_col(g)] = ranks
         if g in others:
             active = (ranks < TOP_RANK) & (scores != 0)
@@ -119,17 +120,6 @@ def _generator_features(frame: pd.DataFrame, codes: np.ndarray, generators: list
             best = np.minimum(best, np.where(scores != 0, ranks, np.inf))
     frame["n_gens_top50"] = in_top
     frame["best_rank"] = np.where(np.isfinite(best), best, np.nan).astype(np.float32)
-
-
-def within_rank(codes: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """(n,) float32 0-based descending rank of ``values`` inside each group of ``codes``."""
-    order = np.lexsort((-values, codes))
-    c = codes[order]
-    starts = np.r_[0, np.flatnonzero(np.diff(c)) + 1] if len(c) else np.zeros(0, int)
-    sorted_rank = np.arange(len(c)) - np.repeat(starts, np.diff(np.r_[starts, len(c)]))
-    rank = np.empty(len(c), np.float32)
-    rank[order] = sorted_rank
-    return rank
 
 
 def _pair_features(frame, queries, pop, catalog, collab, audio) -> dict[str, np.ndarray]:

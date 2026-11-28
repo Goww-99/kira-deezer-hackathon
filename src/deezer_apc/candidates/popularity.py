@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 
+from deezer_apc.candidates.base import GeneratorBase
 from deezer_apc.candidates.context import Context
 from deezer_apc.domain.types import Query
 
 
-class PopularityGenerator:
+class PopularityGenerator(GeneratorBase):
     """Score = log(1 + number of training playlists containing the track); identical for every query."""
 
     name = "pop"
@@ -17,9 +18,6 @@ class PopularityGenerator:
 
     def __init__(self, ctx: Context) -> None:
         self._scores = np.log1p(ctx.pop).astype(np.float32)
-
-    def prepare(self, queries: list[Query]) -> None:
-        """Nothing to prepare."""
 
     def score(self, query: Query) -> np.ndarray:
         """Same vector for every playlist."""

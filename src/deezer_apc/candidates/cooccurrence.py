@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import numpy as np
 
+from deezer_apc.candidates.base import GeneratorBase, cap_rows
 from deezer_apc.candidates.context import Context
 from deezer_apc.config import CandidateSettings
 from deezer_apc.domain.types import Query
 
 
-class CooccurrenceGenerator:
+class CooccurrenceGenerator(GeneratorBase):
     """Playlist-overlap voting with length and popularity damping."""
 
     name = "cooc"
@@ -28,9 +29,6 @@ class CooccurrenceGenerator:
         self.max_rows = settings.knn_max_rows
         self.damp = (1.0 / (ctx.pop**settings.cooc_c + 1.0)).astype(np.float32)
 
-    def prepare(self, queries: list[Query]) -> None:
-        """Nothing to prepare."""
-
     def score(self, query: Query) -> np.ndarray | None:
         """``None`` without seeds or when no seed appears in training."""
         if len(query.seeds) == 0:
@@ -41,11 +39,3 @@ class CooccurrenceGenerator:
         weights = counts.astype(np.float32) ** self.b / np.maximum(self.ctx.plen[rows], 1.0) ** self.a
         rows, weights = cap_rows(rows, weights, self.max_rows)
         return np.asarray(self.ctx.X[rows].T @ weights).ravel().astype(np.float32) * self.damp
-
-
-def cap_rows(rows: np.ndarray, weights: np.ndarray, limit: int) -> tuple[np.ndarray, np.ndarray]:
-    """Keep the ``limit`` rows with the highest weights (all rows if fewer)."""
-    if len(rows) <= limit:
-        return rows, weights
-    keep = np.argpartition(-weights, limit - 1)[:limit]
-    return rows[keep], weights[keep]

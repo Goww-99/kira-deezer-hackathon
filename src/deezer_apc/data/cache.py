@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from deezer_apc.data.catalog import Catalog
-from deezer_apc.data.dataset import Dataset, LoadStats
+from deezer_apc.data.dataset import Dataset, LoadStats, titles_or_none
 from deezer_apc.data.embeddings import Embeddings
 from deezer_apc.domain.scenarios import Scenario
 from deezer_apc.domain.types import Playlists, ValidationSplit
@@ -82,7 +82,7 @@ def load_arrays(path: str | Path) -> dict[str, np.ndarray]:
         return {k: data[k] for k in data.files}
 
 
-def save_dataset(folder: Path, dataset: Dataset, fingerprint: dict[str, Any]) -> None:
+def write_dataset_cache(folder: Path, dataset: Dataset, fingerprint: dict[str, Any]) -> None:
     """Write a :class:`Dataset`; the manifest is written last so a partial write is never reused."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / MANIFEST).unlink(missing_ok=True)
@@ -96,7 +96,7 @@ def save_dataset(folder: Path, dataset: Dataset, fingerprint: dict[str, Any]) ->
     save_json({"fingerprint": fingerprint, "stats": dataset.stats.to_dict()}, folder / MANIFEST)
 
 
-def load_dataset(folder: Path, fingerprint: dict[str, Any]) -> Dataset | None:
+def read_dataset_cache(folder: Path, fingerprint: dict[str, Any]) -> Dataset | None:
     """Return the cached dataset if its fingerprint matches, else ``None``."""
     manifest_path = folder / MANIFEST
     if not manifest_path.exists():
@@ -129,7 +129,7 @@ def _save_playlists(folder: Path, name: str, p: Playlists) -> None:
 def _load_playlists(folder: Path, name: str) -> Playlists:
     arrays = load_arrays(folder / f"{name}.npz")
     frame = load_frame(folder / f"{name}.parquet")
-    titles_raw = frame["title_raw"].astype(object).where(frame["title_raw"].notna(), None).to_numpy()
+    titles_raw = titles_or_none(frame["title_raw"])
     scenarios = None
     if "scenario" in frame:
         scenarios = np.array([Scenario(s) for s in frame["scenario"]], dtype=object)

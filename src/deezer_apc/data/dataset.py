@@ -4,9 +4,17 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
+import numpy as np
+import pandas as pd
+
 from deezer_apc.data.catalog import Catalog
 from deezer_apc.data.embeddings import Embeddings
 from deezer_apc.domain.types import Playlists
+
+
+def titles_or_none(titles: pd.Series) -> np.ndarray:
+    """Object array of raw titles with every missing value (None / NaN / pd.NA) as ``None``."""
+    return titles.astype(object).where(titles.notna(), None).to_numpy()
 
 
 @dataclass(frozen=True)

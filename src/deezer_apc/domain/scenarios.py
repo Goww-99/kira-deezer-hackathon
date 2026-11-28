@@ -40,6 +40,7 @@ TEST_MIX: tuple[ScenarioSpec, ...] = (
 """The six evaluated scenarios with their test counts (7,000 playlists in total)."""
 
 SPEC_BY_SCENARIO: dict[Scenario, ScenarioSpec] = {s.scenario: s for s in TEST_MIX}
+_BY_CLUES: dict[tuple[bool, int], Scenario] = {(s.has_title, s.n_seeds): s.scenario for s in TEST_MIX}
 EVALUATED_SCENARIOS: tuple[Scenario, ...] = tuple(s.scenario for s in TEST_MIX)
 
 
@@ -54,17 +55,7 @@ def scenario_of(has_title: bool, n_tracks: int) -> Scenario:
     Returns:
         The matching :class:`Scenario`, or ``Scenario.OTHER`` for unexpected combinations.
     """
-    if n_tracks == 0 and has_title:
-        return Scenario.TITLE_ONLY
-    if n_tracks == 1 and has_title:
-        return Scenario.TITLE_1
-    if n_tracks == 5 and not has_title:
-        return Scenario.FIRST5
-    if n_tracks == 10:
-        return Scenario.TITLE_10 if has_title else Scenario.FIRST10
-    if n_tracks == 25 and has_title:
-        return Scenario.TITLE_25RAND
-    return Scenario.OTHER
+    return _BY_CLUES.get((bool(has_title), int(n_tracks)), Scenario.OTHER)
 
 
 def is_ordered(scenario: Scenario) -> bool:

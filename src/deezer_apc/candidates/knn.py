@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from deezer_apc.candidates.base import GeneratorBase, cap_rows
 from deezer_apc.candidates.context import Context
-from deezer_apc.candidates.cooccurrence import cap_rows
 from deezer_apc.config import CandidateSettings
 from deezer_apc.domain.types import Query
 
@@ -28,7 +28,7 @@ def _damping(pop: np.ndarray, beta: float, extra: np.ndarray | None = None) -> n
     return damp.astype(np.float32)
 
 
-class ItemKNNGenerator:
+class ItemKNNGenerator(GeneratorBase):
     """Item-item cosine kNN, popularity-damped."""
 
     name = "item_knn"
@@ -40,9 +40,6 @@ class ItemKNNGenerator:
         self.max_rows = settings.knn_max_rows
         self.inv_sqrt = (1.0 / np.sqrt(np.maximum(ctx.pop, 1.0))).astype(np.float32)
         self.damp = _damping(ctx.pop, settings.item_knn_beta, self.inv_sqrt)
-
-    def prepare(self, queries: list[Query]) -> None:
-        """Nothing to prepare."""
 
     def score(self, query: Query) -> np.ndarray | None:
         """``None`` without known seeds."""
@@ -58,7 +55,7 @@ class ItemKNNGenerator:
         return np.asarray(self.ctx.X[rows].T @ weights).ravel().astype(np.float32) * self.damp
 
 
-class UserKNNGenerator:
+class UserKNNGenerator(GeneratorBase):
     """User-user (playlist-playlist) kNN, popularity-damped."""
 
     name = "user_knn"
@@ -69,9 +66,6 @@ class UserKNNGenerator:
         self.ctx = ctx
         self.max_rows = settings.knn_max_rows
         self.damp = _damping(ctx.pop, settings.user_knn_beta)
-
-    def prepare(self, queries: list[Query]) -> None:
-        """Nothing to prepare."""
 
     def score(self, query: Query) -> np.ndarray | None:
         """``None`` without known seeds."""

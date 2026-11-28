@@ -4,8 +4,9 @@ import pytest
 
 from deezer_apc.data.catalog import Catalog
 from deezer_apc.data.embeddings import from_codes
+from deezer_apc.domain.grouping import positions_in_runs, within_group_rank
 from deezer_apc.domain.scenarios import Scenario
-from deezer_apc.features.ranker_features import NON_FEATURES, add_features, feature_columns, within_rank
+from deezer_apc.features.ranker_features import NON_FEATURES, add_features, feature_columns
 from deezer_apc.ranking.ensemble import rank_average
 from deezer_apc.ranking.sampling import group_sizes, sample_training_rows
 from tests.factories import make_playlists
@@ -71,8 +72,10 @@ def test_features_never_use_labels(setup) -> None:
 
 
 def test_within_rank() -> None:
-    ranks = within_rank(np.array([0, 0, 0, 1, 1]), np.array([1.0, 3.0, 2.0, 5.0, 9.0]))
+    ranks = within_group_rank(np.array([0, 0, 0, 1, 1]), np.array([1.0, 3.0, 2.0, 5.0, 9.0]))
     assert ranks.tolist() == [2, 0, 1, 1, 0]
+    assert positions_in_runs(np.array([4, 4, 7, 7, 7, 9])).tolist() == [0, 1, 0, 1, 2, 0]
+    assert positions_in_runs(np.array([], np.int64)).tolist() == []
 
 
 def test_sampling_keeps_positives_and_caps_negatives() -> None:

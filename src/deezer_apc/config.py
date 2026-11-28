@@ -12,6 +12,7 @@ parent of the folder holding the preset (``configs/``), so commands and notebook
 from __future__ import annotations
 
 import copy
+import os
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any, get_args, get_origin, get_type_hints
@@ -64,13 +65,13 @@ class CandidateSettings:
     knn_max_rows: int = 50_000
     ease_top: int = 20_000
     ease_lambda: float = 500.0
-    use_sansa: bool = False
     emb_top: int = 300_000
     title_model: str | None = "paraphrase-multilingual-MiniLM-L12-v2"
     title_k: int = 30
     title_min_sim: float = 0.35
     title_smoothing: float = 5.0
     title_track_cap: int = 1000
+    title_sim_power: float = 3.0
     artist_top: int = 50
     emb_recency_min: float = 0.5
 
@@ -238,7 +239,7 @@ def load_settings(path: str | Path, overrides: list[str] | None = None) -> Setti
     for item in overrides or []:
         _apply_override(merged, item)
     merged.setdefault("profile", path.stem)
-    return anchor_paths(_build(Settings, merged, ""), path.resolve().parent.parent)
+    return anchor_paths(_build(Settings, merged, ""), Path(os.path.abspath(path)).parent.parent)
 
 
 def with_overrides(settings: Settings, overrides: list[str]) -> Settings:
@@ -254,7 +255,8 @@ def anchor_paths(settings: Settings, root: Path) -> Settings:
 
     def fix(value: str) -> str:
         p = Path(value)
-        return str(p if p.is_absolute() else (root / p).resolve())
+        # normpath, not resolve(): keep symlinked folders (e.g. data/raw -> ../Dataset) under their own name
+        return os.path.normpath(p if p.is_absolute() else root / p)
 
     d, o = settings.data, settings.output
     return replace(

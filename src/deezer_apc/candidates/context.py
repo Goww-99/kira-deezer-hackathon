@@ -22,11 +22,13 @@ class Context:
     """Playlist x track matrix and derived statistics.
 
     Attributes:
+        n_items: catalogue size (length of every per-track array).
         X: (n_playlists, n_items) CSR float32, 1 where the track is in the playlist.
         Xc: same matrix in CSC (fast column slicing: playlists containing a track).
         plen: (n_playlists,) float32 known tracks per playlist.
         pop: (n_items,) float32 number of training playlists containing each track.
         pop_order: (n_items,) track indices sorted by decreasing ``pop`` (ties by index).
+        title_list: distinct normalised training titles (row order of ``title_counts``).
         title_index: normalised title -> row of ``title_counts``.
         title_counts: (n_titles, n_items) CSR, how many playlists with that title contain each track.
         title_size: (n_titles,) float32 playlists per title.

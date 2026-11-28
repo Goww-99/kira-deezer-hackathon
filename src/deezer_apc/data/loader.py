@@ -26,8 +26,8 @@ import pyarrow as pa
 
 from deezer_apc.config import Settings
 from deezer_apc.data import cache, embeddings
-from deezer_apc.data.catalog import catalog_from_columns
-from deezer_apc.data.dataset import Dataset, LoadStats
+from deezer_apc.data.catalog import MISSING_CODE, UNRANKED, catalog_from_columns
+from deezer_apc.data.dataset import Dataset, LoadStats, titles_or_none
 from deezer_apc.data.schema import AUDIO, METADATA, TEST, TRAIN, dataset_files
 from deezer_apc.domain.scenarios import Scenario, scenario_of
 from deezer_apc.domain.text import has_title, normalise_title
@@ -45,12 +45,12 @@ def load_dataset(settings: Settings, use_cache: bool = True) -> Dataset:
     fingerprint = dataset_fingerprint(settings)
     folder = settings.cache_dir / cache.DATASET_DIR
     if use_cache:
-        cached = cache.load_dataset(folder, fingerprint)
+        cached = cache.read_dataset_cache(folder, fingerprint)
         if cached is not None:
             log.info("dataset loaded from cache %s", folder)
             return cached
     dataset = read_raw_dataset(settings)
-    cache.save_dataset(folder, dataset, fingerprint)
+    cache.write_dataset_cache(folder, dataset, fingerprint)
     return dataset
 
 
@@ -211,12 +211,12 @@ def _create_catalog_table(
 def _read_catalog(con: duckdb.DuckDBPyConnection):
     """Catalogue arrays in index order; artist / album codes = dense rank of the id (-1 if missing)."""
     cols = con.sql(
-        """SELECT song_id,
-                  CASE WHEN artist_id IS NULL THEN -1
+        f"""SELECT song_id,
+                  CASE WHEN artist_id IS NULL THEN {MISSING_CODE}
                        ELSE dense_rank() OVER (ORDER BY artist_id) - 1 END AS artist,
-                  CASE WHEN album_id IS NULL THEN -1
+                  CASE WHEN album_id IS NULL THEN {MISSING_CODE}
                        ELSE dense_rank() OVER (ORDER BY album_id) - 1 END AS album,
-                  coalesce(popularity_rank, 0) AS popularity_rank
+                  coalesce(popularity_rank, {UNRANKED}) AS popularity_rank
            FROM catalog ORDER BY idx"""
     ).fetchnumpy()
     return catalog_from_columns(
@@ -242,7 +242,7 @@ def _read_playlists(con: duckdb.DuckDBPyConnection, name: str, test: bool) -> tu
     rows = np.asarray(arrays["row"], np.int64)
     offsets = np.zeros(n + 1, np.int64)
     np.cumsum(np.bincount(rows, minlength=n), out=offsets[1:])
-    titles_raw = meta["title"].astype(object).where(meta["title"].notna(), None).to_numpy()
+    titles_raw = titles_or_none(meta["title"])
     flags = np.array([has_title(t) for t in titles_raw], bool)
     n_raw = meta["n_raw"].to_numpy(np.int32)
     playlists = Playlists(
@@ -314,20 +314,17 @@ def _read_audio(
             QUALIFY row_number() OVER (PARTITION BY c.idx) = 1
             ORDER BY c.idx"""
     )
-    full, matched = None, 0
+    arrays: dict[str, np.ndarray] | None = None  # allocated once the dimension is known
+    matched = 0
     for batch in _batches(query, int(d.audio_batch_rows)):
         part = embeddings.from_arrow(batch.column("e"), batch.column("s"))
         if projection is not None:
             part = embeddings.project(part, projection)
+        if arrays is None:
+            arrays = embeddings.empty(n_items, part.dim).to_arrays()
         index = batch.column("idx").to_numpy().astype(np.int64)
-        if full is None:
-            full = embeddings.scatter(part, index, n_items)
-        else:
-            full.codes[index], full.factor[index] = part.codes, part.factor
-            full.has[index], full.scale[index] = part.has, part.scale
+        for name, values in part.to_arrays().items():
+            arrays[name][index] = values
         matched += len(index)
-    if full is None:
-        full = embeddings.from_codes(
-            np.zeros((n_items, 0), np.int8), np.zeros(n_items, bool), np.zeros(n_items)
-        )
+    full = embeddings.Embeddings.from_arrays(arrays) if arrays else embeddings.empty(n_items, 0)
     return full, int(n_rows), matched

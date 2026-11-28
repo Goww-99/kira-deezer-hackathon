@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from deezer_apc.domain.grouping import positions_in_runs
 from deezer_apc.domain.types import LABEL, PLAYLIST_ID
 
 
@@ -21,9 +22,7 @@ def sample_training_rows(frame: pd.DataFrame, max_neg: int, seed: int) -> pd.Dat
     noise = rng.random(len(frame))
     negatives = np.flatnonzero(has_pos & (labels == 0))
     order = negatives[np.lexsort((noise[negatives], codes[negatives]))]  # random order inside each playlist
-    c = codes[order]
-    starts = np.r_[0, np.flatnonzero(np.diff(c)) + 1] if len(c) else np.zeros(0, int)
-    rank = np.arange(len(c)) - np.repeat(starts, np.diff(np.r_[starts, len(c)]))
+    rank = positions_in_runs(codes[order])
     keep = np.concatenate([np.flatnonzero(has_pos & (labels == 1)), order[rank < max_neg]])
     keep = keep[np.argsort(codes[keep], kind="stable")]
     return frame.iloc[keep].reset_index(drop=True)

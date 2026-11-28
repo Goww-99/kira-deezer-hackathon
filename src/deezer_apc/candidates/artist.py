@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import numpy as np
 
-from deezer_apc.candidates.base import SparseScores
+from deezer_apc.candidates.base import GeneratorBase, SparseScores
 from deezer_apc.candidates.context import Context
 from deezer_apc.config import CandidateSettings
 from deezer_apc.data.catalog import MISSING_CODE
+from deezer_apc.domain.grouping import positions_in_runs
 from deezer_apc.domain.types import Query
 
 
-class ArtistGenerator:
+class ArtistGenerator(GeneratorBase):
     """Popular tracks of the artists already in the playlist."""
 
     name = "artist"
@@ -27,17 +28,12 @@ class ArtistGenerator:
         seen = np.flatnonzero((ctx.pop > 0) & (artist != MISSING_CODE))
         order = seen[np.lexsort((-ctx.pop[seen], artist[seen]))]  # by artist, then most popular first
         groups = artist[order]
-        starts = np.r_[0, np.flatnonzero(np.diff(groups)) + 1]
-        rank = np.arange(len(order)) - np.repeat(starts, np.diff(np.r_[starts, len(order)]))
-        keep = rank < settings.artist_top
+        keep = positions_in_runs(groups) < settings.artist_top
         self.tracks = order[keep].astype(np.int64)
         self.values = np.log1p(ctx.pop[self.tracks]).astype(np.float32)
         kept_groups = groups[keep]
         self.artists, first = np.unique(kept_groups, return_index=True)
         self.bounds = np.r_[first, len(kept_groups)]
-
-    def prepare(self, queries: list[Query]) -> None:
-        """Nothing to prepare."""
 
     def score(self, query: Query) -> SparseScores | None:
         """``None`` when no seed artist has training tracks."""

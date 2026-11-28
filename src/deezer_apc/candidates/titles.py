@@ -5,7 +5,8 @@
   does not dominate a title seen a thousand times.
 * :class:`TitleEncoderGenerator` (level 2): the ``title_k`` training titles most similar in meaning
   (multilingual sentence model if ``sentence-transformers`` is installed and ``title_model`` is set,
-  else character n-gram TF-IDF) vote with weight ``similarity ** 3`` for their ``title_track_cap`` most
+  else character n-gram TF-IDF) vote with weight ``similarity ** title_sim_power`` for their
+  ``title_track_cap`` most
   frequent tracks.
 """
 
@@ -14,7 +15,7 @@ from __future__ import annotations
 import numpy as np
 import scipy.sparse as sp
 
-from deezer_apc.candidates.base import SparseScores
+from deezer_apc.candidates.base import GeneratorBase, SparseScores
 from deezer_apc.candidates.context import Context
 from deezer_apc.config import CandidateSettings
 from deezer_apc.domain.types import Query
@@ -23,11 +24,15 @@ from deezer_apc.logging_utils import get_logger
 log = get_logger(__name__)
 ENCODE_CHUNK = 256
 """Query titles compared to all training titles at once (bounds the similarity matrix)."""
+ENCODE_BATCH = 512
+"""Titles per sentence-transformers forward pass."""
+TFIDF_NGRAMS = (2, 4)
+"""Character n-gram range of the TF-IDF fallback."""
 TFIDF_MIN_DF_FROM = 5000
 """Use min_df = 2 for TF-IDF when there are at least this many training titles."""
 
 
-class TitleExactGenerator:
+class TitleExactGenerator(GeneratorBase):
     """Smoothed frequency of each track among training playlists with the same normalised title."""
 
     name = "title"
@@ -37,9 +42,6 @@ class TitleExactGenerator:
     def __init__(self, ctx: Context, smoothing: float) -> None:
         self.ctx = ctx
         self.smoothing = smoothing
-
-    def prepare(self, queries: list[Query]) -> None:
-        """Nothing to prepare."""
 
     def score(self, query: Query) -> SparseScores | None:
         """``None`` when the playlist has no title or the title never appears in training."""
@@ -52,7 +54,7 @@ class TitleExactGenerator:
         return SparseScores(counts.indices[start:end].astype(np.int64), values.astype(np.float32))
 
 
-class TitleEncoderGenerator:
+class TitleEncoderGenerator(GeneratorBase):
     """Similar-title voting with a multilingual encoder (TF-IDF fallback)."""
 
     name = "title_enc"
@@ -70,7 +72,7 @@ class TitleEncoderGenerator:
             from sklearn.feature_extraction.text import TfidfVectorizer
 
             min_df = 2 if len(titles) >= TFIDF_MIN_DF_FROM else 1
-            self.vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), min_df=min_df)
+            self.vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=TFIDF_NGRAMS, min_df=min_df)
             self.matrix = self.vectorizer.fit_transform(titles).astype(np.float32).tocsr()
         self.tracks = _trim_rows(ctx, settings.title_track_cap, settings.title_smoothing)
         self.neighbours: dict[str, tuple[np.ndarray, np.ndarray]] = {}
@@ -79,7 +81,7 @@ class TitleEncoderGenerator:
     def _encode(self, texts: list[str]):
         if self.model is not None:
             return self.model.encode(
-                texts, batch_size=512, normalize_embeddings=True, show_progress_bar=False
+                texts, batch_size=ENCODE_BATCH, normalize_embeddings=True, show_progress_bar=False
             )
         return self.vectorizer.transform(texts).astype(np.float32)
 
@@ -107,7 +109,7 @@ class TitleEncoderGenerator:
         if len(top) == 0:
             return None
         sub = self.tracks[top]
-        values = sub.data * np.repeat(sims**3, np.diff(sub.indptr))
+        values = sub.data * np.repeat(sims**self.settings.title_sim_power, np.diff(sub.indptr))
         indices, inverse = np.unique(sub.indices, return_inverse=True)
         return SparseScores(indices.astype(np.int64), np.bincount(inverse, weights=values).astype(np.float32))
 

@@ -1,6 +1,7 @@
 # --- Project (HANDOVER §4.1) ---
 /data/
 /outputs/
+/Dataset/
 .venv/
 *.ipynb_checkpoints
 .DS_Store

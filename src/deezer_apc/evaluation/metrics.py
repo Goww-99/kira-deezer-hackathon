@@ -19,6 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from deezer_apc.domain.grouping import positions_in_runs
 from deezer_apc.domain.scenarios import EVALUATED_SCENARIOS
 from deezer_apc.domain.types import LABEL, N_RECOMMENDATIONS, PLAYLIST_ID, ValidationSplit
 
@@ -97,8 +98,7 @@ def evaluate_frame(frame: pd.DataFrame, score_col: str, split: ValidationSplit) 
     codes, uniques = pd.factorize(frame[PLAYLIST_ID].to_numpy())
     order = np.lexsort((-frame[score_col].to_numpy(), codes))
     sorted_codes = codes[order]
-    starts = np.r_[0, np.flatnonzero(np.diff(sorted_codes)) + 1]
-    rank = np.arange(len(order)) - np.repeat(starts, np.diff(np.r_[starts, len(order)]))
+    rank = positions_in_runs(sorted_codes)
     top = rank < N_RECOMMENDATIONS
     labels = frame[LABEL].to_numpy()[order][top]
     dcg = np.bincount(sorted_codes[top], weights=labels * DISCOUNT[rank[top]], minlength=len(uniques))

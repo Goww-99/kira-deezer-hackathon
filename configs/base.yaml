@@ -32,13 +32,13 @@ candidates:
   knn_max_rows: 50000          # cap on neighbour playlists per query
   ease_top: 20000              # most popular tracks kept for EASE (memory grows with the square)
   ease_lambda: 500.0           # EASE L2 regularisation
-  use_sansa: false             # SANSA on all tracks instead of EASE (pip install sansa)
   emb_top: 300000              # tracks searchable by embedding kNN
   title_model: paraphrase-multilingual-MiniLM-L12-v2   # null = TF-IDF fallback
   title_k: 30                  # similar training titles pooled per query
   title_min_sim: 0.35          # minimum similarity for a title to be pooled
   title_smoothing: 5.0         # title track frequency = count / (n_playlists_with_title + smoothing)
   title_track_cap: 1000        # title encoder: most frequent tracks kept per training title
+  title_sim_power: 3.0         # title encoder: a similar title votes with weight similarity ** power
   artist_top: 50               # artist generator: most popular tracks kept per artist
   emb_recency_min: 0.5         # embedding kNN: weight of the first seed (last seed = 1) when order matters
 

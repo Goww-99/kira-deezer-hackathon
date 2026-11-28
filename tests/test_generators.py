@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from deezer_apc.candidates.base import make_queries
+from deezer_apc.candidates.base import cap_rows, make_queries
 from deezer_apc.candidates.context import Context
-from deezer_apc.candidates.cooccurrence import CooccurrenceGenerator, cap_rows
+from deezer_apc.candidates.cooccurrence import CooccurrenceGenerator
 from deezer_apc.candidates.popularity import PopularityGenerator
 from deezer_apc.candidates.registry import make_generators
 from deezer_apc.candidates.titles import TitleExactGenerator

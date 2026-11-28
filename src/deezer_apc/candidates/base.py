@@ -67,6 +67,21 @@ class Generator(Protocol):
         """Dense (n_items,) float32 or sparse scores, higher = better, or ``None``."""
 
 
+class GeneratorBase:
+    """Convenience base: generators that need no batch preparation inherit the no-op :meth:`prepare`."""
+
+    def prepare(self, queries: list[Query]) -> None:
+        """Nothing to prepare (override for batch work)."""
+
+
+def cap_rows(rows: np.ndarray, weights: np.ndarray, limit: int) -> tuple[np.ndarray, np.ndarray]:
+    """Keep the ``limit`` neighbour rows with the highest weights (all rows if fewer)."""
+    if len(rows) <= limit:
+        return rows, weights
+    keep = np.argpartition(-weights, limit - 1)[:limit]
+    return rows[keep], weights[keep]
+
+
 def make_queries(playlists: Playlists) -> list[Query]:
     """One :class:`Query` per playlist (requires ``playlists.scenarios``)."""
     if playlists.scenarios is None:

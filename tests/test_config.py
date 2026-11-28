@@ -76,7 +76,9 @@ def test_settings_are_immutable() -> None:
 def test_paths_do_not_depend_on_working_directory(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     s = load_settings(CONFIG_DIR / "mac_m4pro.yaml")
-    assert Path(s.data.raw_dir) == REPO_ROOT / "data" / "raw"
+    assert (
+        Path(s.data.raw_dir) == REPO_ROOT / "data" / "raw"
+    )  # symlinks (data/raw -> ../Dataset) not resolved
     assert Path(s.output.experiments_csv) == REPO_ROOT / "outputs" / "experiments.csv"
     absolute = load_settings(CONFIG_DIR / "mac_m4pro.yaml", [f"data.raw_dir={tmp_path.as_posix()}"])
     assert Path(absolute.data.raw_dir) == tmp_path

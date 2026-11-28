@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from deezer_apc.candidates.base import SparseScores
+from deezer_apc.candidates.base import GeneratorBase, SparseScores
 from deezer_apc.candidates.context import Context
 from deezer_apc.config import CandidateSettings
 from deezer_apc.data.embeddings import Embeddings, l2_normalise
 from deezer_apc.domain.types import Query
 
 
-class EmbeddingKNNGenerator:
+class EmbeddingKNNGenerator(GeneratorBase):
     """Cosine similarity to the seed centroid; sparse output over the searchable tracks."""
 
     positive_only = True
@@ -35,9 +35,6 @@ class EmbeddingKNNGenerator:
         self.mean = vectors.mean(axis=0) if center and len(vectors) else np.zeros(emb.dim, np.float32)
         self.matrix = l2_normalise(vectors - self.mean)[0]
         self.emb = emb
-
-    def prepare(self, queries: list[Query]) -> None:
-        """Nothing to prepare."""
 
     def score(self, query: Query) -> SparseScores | None:
         """``None`` when no seed has an embedding."""
