@@ -13,8 +13,9 @@ and [CLAUDE.md](CLAUDE.md). Running on the Mac with real data: [RUNNING.md](RUNN
 | M1 | Data layer + `validate-data`, `notebooks/00_eda.ipynb` | done |
 | M2 | Validation split + metric (`build-split`) | done |
 | M3 | Level 1 baseline → `submission_1_<ts>.csv`, `notebooks/1_baseline.ipynb` | done — run on the Mac |
-| M4 | Level 2 modern ensemble | next |
-| M5–M6 | Levels 3–4 | |
+| M4 | Level 2 modern ensemble (`run --level 2`, `tune`), `notebooks/2_ensemble.ipynb` | done — run on the Mac |
+| M5 | Level 3 learned ranker | next |
+| M6 | Level 4 sequence model | |
 
 ## Install
 
@@ -56,6 +57,8 @@ python -m deezer_apc show-config   --config configs/mac_m4pro.yaml
 python -m deezer_apc validate-data --config configs/mac_m4pro.yaml              # M1
 python -m deezer_apc build-split   --config configs/mac_m4pro.yaml              # M2, once
 python -m deezer_apc run --level 1 --config configs/mac_m4pro.yaml              # M3
+python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml             # try tuning.params
+python -m deezer_apc run --level 2 --config configs/mac_m4pro.yaml              # M4
 python -m deezer_apc run --level 1 --config configs/mac_m4pro.yaml --set candidates.n_cand=120
 ```
 

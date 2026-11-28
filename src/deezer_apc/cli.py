@@ -15,14 +15,16 @@ from deezer_apc.logging_utils import get_logger, setup_logging
 from deezer_apc.pipelines.common import SplitMismatchError
 from deezer_apc.pipelines.data_check import validate_data
 from deezer_apc.pipelines.level1_baseline import run_level1
+from deezer_apc.pipelines.level2_ensemble import run_level2
 from deezer_apc.pipelines.submission_check import build_split_command, check_submission_file
+from deezer_apc.pipelines.tuning import run_tuning
 from deezer_apc.submission.writer import SubmissionError
 
 log = get_logger(__name__)
 
 # command -> milestone that implements it (HANDOVER §7)
 _PLANNED = {
-    "run": "M4 (level 2) - M6 (level 4)",
+    "run": "M5 (level 3) - M6 (level 4)",
     "evaluate": "a later milestone (needs the official evaluator)",
 }
 
@@ -50,6 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
     bs.add_argument("--rebuild", action="store_true", help="replace the frozen split (team agreement only!)")
     run = with_config(sub.add_parser("run", help="run a level end to end and write a submission"))
     run.add_argument("--level", type=int, choices=[1, 2, 3, 4], required=True)
+    tune = with_config(sub.add_parser("tune", help="try tuning.params one at a time on validation (no CSV)"))
+    tune.add_argument("--level", type=int, choices=[1, 2], required=True)
     check = with_config(sub.add_parser("check-submission", help="validate a submission CSV"))
     check.add_argument("path")
     ev = with_config(sub.add_parser("evaluate", help="score predictions on the validation split"))
@@ -75,7 +79,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return _dispatch(args, settings)
-    except (SchemaError, SplitMismatchError, SubmissionError) as exc:
+    except (SchemaError, SplitMismatchError, SubmissionError, ConfigError) as exc:
         log.error("%s", exc)
         return 1
 
@@ -92,8 +96,11 @@ def _dispatch(args: argparse.Namespace, settings: Settings) -> int:
         check = check_submission_file(settings, args.path)
         print(f"OK {check.path}: {check.rows:,} rows, {check.evaluated_playlists:,} evaluated playlists")
         return 0
-    if args.command == "run" and args.level == 1:
-        print(run_level1(settings).text)
+    if args.command == "run" and args.level in (1, 2):
+        print((run_level1 if args.level == 1 else run_level2)(settings).text)
+        return 0
+    if args.command == "tune":
+        print(run_tuning(settings, args.level).text)
         return 0
     log.error("'%s' is not implemented yet (planned for %s)", args.command, _PLANNED[args.command])
     return 3

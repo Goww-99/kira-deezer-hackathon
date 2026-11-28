@@ -13,6 +13,9 @@ data:
   restrict_catalog: false      # true = keep only tracks appearing in the loaded train/test playlists (saves RAM)
   duckdb_memory_limit: null    # e.g. "3GB"; null = DuckDB default (80% of RAM), spills to disk beyond it
   duckdb_threads: null         # null = all cores
+  audio_dim: 128               # real audio embeddings are 1024-d: PCA-projected to this dim; null = keep all
+  audio_fit_rows: 200000       # tracks sampled to fit the audio projection
+  audio_batch_rows: 50000      # audio rows streamed per batch (bounded memory)
 
 validation:
   n_val: 20000                 # held-out training playlists (alternating Val-A / Val-B)
@@ -35,6 +38,9 @@ candidates:
   title_k: 30                  # similar training titles pooled per query
   title_min_sim: 0.35          # minimum similarity for a title to be pooled
   title_smoothing: 5.0         # title track frequency = count / (n_playlists_with_title + smoothing)
+  title_track_cap: 1000        # title encoder: most frequent tracks kept per training title
+  artist_top: 50               # artist generator: most popular tracks kept per artist
+  emb_recency_min: 0.5         # embedding kNN: weight of the first seed (last seed = 1) when order matters
 
 level1:                        # baseline: z-scores of each generator, weighted sum per scenario
   generators: [pop, title, cooc]
@@ -42,6 +48,23 @@ level1:                        # baseline: z-scores of each generator, weighted 
     default:    {cooc: 1.0, title: 0.3, pop: 0.05}
     title_only: {title: 1.0, pop: 0.1}
     title_1:    {cooc: 1.0, title: 0.6, pop: 0.05}
+  tune_weights: false          # true = greedy weight search on Val-A (see tuning)
+
+level2:                        # modern ensemble; weights are the starting point of the Val-A search
+  generators: [pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist]
+  weights:
+    default:
+      {ease: 0.5, item_knn: 0.3, user_knn: 0.3, cooc: 0.2, emb: 0.1, audio: 0.05,
+       title_enc: 0.2, title: 0.1, artist: 0.1, pop: 0.05}
+    title_only: {title: 0.5, title_enc: 0.5, pop: 0.1}
+  tune_weights: true
+  save_pools: true             # keep validation / test candidate pools for level 3
+
+tuning:
+  grid: [0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.0]   # weights tried per generator
+  rounds: 2                    # passes over all generators
+  max_playlists: 3000          # Val-A playlists per scenario used by the search
+  params: {}                   # `tune` command: {dotted.setting: [values]}, tried one at a time
 
 ranking:
   max_neg: 150                 # negatives per playlist for ranker training

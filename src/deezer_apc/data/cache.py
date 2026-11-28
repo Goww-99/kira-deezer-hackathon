@@ -31,7 +31,7 @@ from deezer_apc.data.embeddings import Embeddings
 from deezer_apc.domain.scenarios import Scenario
 from deezer_apc.domain.types import Playlists, ValidationSplit
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 """Bump when the cached format or the loading logic changes, to invalidate old caches."""
 DATASET_DIR = "dataset"
 SPLIT_DIR = "validation"

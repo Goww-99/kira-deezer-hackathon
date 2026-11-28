@@ -127,6 +127,33 @@ def from_arrow(lists: pa.Array | pa.ChunkedArray, scales: pa.Array | pa.ChunkedA
     return from_codes(codes, valid, scale)
 
 
+def quantise(vectors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Organisers' scheme: ``scale = max|x| / 127``, ``codes = round(x / scale)``; zero rows -> scale 0."""
+    scale = np.abs(vectors).max(axis=1) / 127.0 if vectors.size else np.zeros(len(vectors))
+    safe = np.where(scale > 0, scale, 1.0)
+    codes = np.clip(np.rint(vectors / safe[:, None]), -127, 127).astype(np.int8)
+    return codes, scale.astype(np.float32)
+
+
+def fit_projection(sample: np.ndarray, dim: int) -> np.ndarray:
+    """(d_in, dim) projection onto the top principal directions of ``sample`` (uncentred PCA via SVD).
+
+    Uncentred keeps the shared dominant direction, so cosine similarities are preserved; centre the projected
+    vectors later (e.g. in audio kNN) if that direction should be ignored.
+    """
+    if dim >= sample.shape[1]:
+        return np.eye(sample.shape[1], dtype=np.float32)
+    _, _, vt = np.linalg.svd(sample.astype(np.float32), full_matrices=False)
+    return vt[:dim].T.astype(np.float32)
+
+
+def project(emb: Embeddings, projection: np.ndarray) -> Embeddings:
+    """Project normalised vectors with ``projection`` and re-quantise to int8 (original scale kept)."""
+    codes, _ = quantise(emb.vectors() @ projection)
+    projected = from_codes(codes, emb.has.copy(), np.where(emb.has, 1.0, 0.0).astype(np.float32))
+    return Embeddings(projected.codes, projected.factor, projected.has, np.where(projected.has, emb.scale, 0))
+
+
 def scatter(emb: Embeddings, index: np.ndarray, n_items: int) -> Embeddings:
     """Place embeddings of rows ``index`` into a full-size table of ``n_items`` rows (others missing)."""
     codes = np.zeros((n_items, emb.dim), np.int8)
@@ -137,5 +164,9 @@ def scatter(emb: Embeddings, index: np.ndarray, n_items: int) -> Embeddings:
 
 def _combine(arr: pa.Array | pa.ChunkedArray) -> pa.Array:
     if isinstance(arr, pa.ChunkedArray):
-        return arr.combine_chunks() if arr.num_chunks != 1 else arr.chunk(0)
+        if arr.num_chunks == 1:
+            return arr.chunk(0)
+        if pa.types.is_list(arr.type):  # > 2^31 values in total would overflow 32-bit list offsets
+            arr = arr.cast(pa.large_list(arr.type.value_type))
+        return arr.combine_chunks()
     return arr

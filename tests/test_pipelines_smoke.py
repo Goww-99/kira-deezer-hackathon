@@ -28,7 +28,7 @@ def test_level1_end_to_end(synthetic_config) -> None:
     log = pd.read_csv(settings.output.experiments_csv, dtype=str)
     assert log.iloc[-1]["level"] == "1" and log.iloc[-1]["split_id"] == result.split_id
     assert {f"score_{s}" for s in ("title_only", "title_10", "title_25rand")} <= set(log.columns)
-    for needle in ("Candidate recall", "popularity", "level 1 blend", "submission:"):
+    for needle in ("Candidate recall", "popularity", "fixed weights", "submission:"):
         assert needle in result.text
 
 
@@ -58,3 +58,60 @@ def test_cli_full_level1_flow(synthetic_config) -> None:
         main(["build-split", "--config", cfg, "--set", "validation.n_val=150"]) == 1
     )  # frozen split guarded
     assert np.isfinite(pd.read_csv(load_settings(synthetic_config).output.experiments_csv)["score"]).all()
+
+
+def test_level2_and_tuning(synthetic_config) -> None:
+    from deezer_apc.pipelines.level2_ensemble import run_level2
+    from deezer_apc.pipelines.tuning import run_tuning, variants
+
+    settings = load_settings(synthetic_config, ["tuning.rounds=1", "tuning.grid=[0.0, 0.5, 1.0]"])
+    result = run_level2(settings)
+    assert {"popularity", "fixed weights", "tuned weights"} <= set(result.reports)
+    assert result.val_blend.score > result.val_popularity.score + 0.1
+    assert {"ease", "item_knn", "user_knn", "emb", "audio", "artist", "title_enc"} <= set(
+        result.candidate_recall
+    )
+    folder = settings.cache_dir / "level2"
+    for name in ("cand_val.parquet", "cand_test.parquet", "weights.json", "generators.json"):
+        assert (folder / name).exists()
+    tuned = load_settings(synthetic_config, ["tuning.params={candidates.cooc_c: [0.0, 0.6]}"])
+    assert [v[0] for v in variants(tuned)] == [
+        "current settings",
+        "candidates.cooc_c=0.0",
+        "candidates.cooc_c=0.6",
+    ]
+    out = run_tuning(tuned, 1)
+    assert len(out.reports) == 3 and "best:" in out.text
+    bad = load_settings(synthetic_config, ["tuning.params={data.train_sample: [10]}"])
+    with pytest.raises(Exception, match="cannot be tuned"):
+        variants(bad)
+
+
+def test_weight_tuning_never_hurts_val_a(synthetic_config) -> None:
+    from deezer_apc.candidates.blend import add_zscores, tune_weights
+    from deezer_apc.candidates.builder import build_candidates
+    from deezer_apc.candidates.context import Context
+    from deezer_apc.candidates.registry import make_generators
+    from deezer_apc.evaluation.metrics import evaluate_frame
+
+    settings = load_settings(synthetic_config)
+    dataset = load_dataset(settings)
+    split = get_split(settings, dataset).split
+    ctx = Context(training_without(dataset, split), dataset.catalog.n_items)
+    names = ["pop", "title", "cooc"]
+    gens = make_generators(names, ctx, settings.candidates)
+    pool = build_candidates(
+        gens, split.queries, settings.candidates, (split.hidden_offsets, split.hidden_items)
+    )
+    frame = add_zscores(pool.frame, names)
+    start = {"default": {"pop": 1.0}}
+    val_a = split.part("A")
+    weights = tune_weights(frame, val_a, names, start, settings.tuning, settings.seed)
+
+    def score(w):
+        from deezer_apc.candidates.blend import apply_blend
+
+        apply_blend(frame, w)
+        return evaluate_frame(frame[frame.playlist_id.isin(set(val_a.queries.ids))], "blend", val_a).score
+
+    assert score(weights) >= score(start) - 1e-9

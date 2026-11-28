@@ -4,12 +4,15 @@ A preset (e.g. ``configs/mac_m4pro.yaml``) is deep-merged on top of ``base.yaml`
 then command-line overrides (``--set candidates.n_cand=100``) are applied. Unknown keys raise
 :class:`ConfigError`, so typos fail loudly. The profile name (used for ``data/cache/<profile>/``) is the
 preset file name without extension.
+
+Relative paths (``data.raw_dir``, ``data.cache_dir``, ``output.*``) are anchored at the project root = the
+parent of the folder holding the preset (``configs/``), so commands and notebooks work from any directory.
 """
 
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any, get_args, get_origin, get_type_hints
 
@@ -34,6 +37,9 @@ class DataSettings:
     restrict_catalog: bool = False
     duckdb_memory_limit: str | None = None
     duckdb_threads: int | None = None
+    audio_dim: int | None = 128
+    audio_fit_rows: int = 200_000
+    audio_batch_rows: int = 50_000
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,9 @@ class CandidateSettings:
     title_k: int = 30
     title_min_sim: float = 0.35
     title_smoothing: float = 5.0
+    title_track_cap: int = 1000
+    artist_top: int = 50
+    emb_recency_min: float = 0.5
 
 
 def _level1_weights() -> dict[str, dict[str, float]]:
@@ -83,6 +92,52 @@ class Level1Settings:
 
     generators: list[str] = field(default_factory=lambda: ["pop", "title", "cooc"])
     weights: dict[str, dict[str, float]] = field(default_factory=_level1_weights)
+    tune_weights: bool = False
+
+
+def _level2_generators() -> list[str]:
+    return ["pop", "title", "title_enc", "cooc", "item_knn", "user_knn", "ease", "emb", "audio", "artist"]
+
+
+def _level2_weights() -> dict[str, dict[str, float]]:
+    return {
+        "default": {
+            "ease": 0.5,
+            "item_knn": 0.3,
+            "user_knn": 0.3,
+            "cooc": 0.2,
+            "emb": 0.1,
+            "audio": 0.05,
+            "title_enc": 0.2,
+            "title": 0.1,
+            "artist": 0.1,
+            "pop": 0.05,
+        },
+        "title_only": {"title": 0.5, "title_enc": 0.5, "pop": 0.1},
+    }
+
+
+@dataclass(frozen=True)
+class Level2Settings:
+    """Level 2 ensemble: generators, starting blend weights, weight tuning on Val-A."""
+
+    generators: list[str] = field(default_factory=_level2_generators)
+    weights: dict[str, dict[str, float]] = field(default_factory=_level2_weights)
+    tune_weights: bool = True
+    save_pools: bool = True
+
+
+@dataclass(frozen=True)
+class TuningSettings:
+    """Greedy blend-weight search (per scenario, on Val-A) and the ``tune`` command's parameter grid.
+
+    ``params`` maps a dotted setting (e.g. ``candidates.cooc_c``) to the values tried one at a time.
+    """
+
+    grid: list[float] = field(default_factory=lambda: [0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.0])
+    rounds: int = 2
+    max_playlists: int = 3000
+    params: dict[str, list[Any]] = field(default_factory=dict)  # validated by the target setting
 
 
 @dataclass(frozen=True)
@@ -133,6 +188,8 @@ class Settings:
     validation: ValidationSettings = field(default_factory=ValidationSettings)
     candidates: CandidateSettings = field(default_factory=CandidateSettings)
     level1: Level1Settings = field(default_factory=Level1Settings)
+    level2: Level2Settings = field(default_factory=Level2Settings)
+    tuning: TuningSettings = field(default_factory=TuningSettings)
     ranking: RankingSettings = field(default_factory=RankingSettings)
     sequence: SequenceSettings = field(default_factory=SequenceSettings)
     output: OutputSettings = field(default_factory=OutputSettings)
@@ -168,7 +225,35 @@ def load_settings(path: str | Path, overrides: list[str] | None = None) -> Setti
     for item in overrides or []:
         _apply_override(merged, item)
     merged.setdefault("profile", path.stem)
-    return _build(Settings, merged, "")
+    return anchor_paths(_build(Settings, merged, ""), path.resolve().parent.parent)
+
+
+def with_overrides(settings: Settings, overrides: list[str]) -> Settings:
+    """Copy of ``settings`` with ``key.sub=value`` overrides (same validation as :func:`load_settings`)."""
+    tree = settings.to_dict()
+    for item in overrides:
+        _apply_override(tree, item)
+    return _build(Settings, tree, "")
+
+
+def anchor_paths(settings: Settings, root: Path) -> Settings:
+    """Make relative data / output paths absolute, relative to ``root``."""
+
+    def fix(value: str) -> str:
+        p = Path(value)
+        return str(p if p.is_absolute() else (root / p).resolve())
+
+    d, o = settings.data, settings.output
+    return replace(
+        settings,
+        data=replace(d, raw_dir=fix(d.raw_dir), cache_dir=fix(d.cache_dir)),
+        output=replace(
+            o,
+            dir=fix(o.dir),
+            submissions_dir=fix(o.submissions_dir),
+            experiments_csv=fix(o.experiments_csv),
+        ),
+    )
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -222,6 +307,8 @@ def _build(cls: type, values: dict[str, Any], where: str) -> Any:
 
 def _coerce(value: Any, hint: Any, where: str) -> Any:
     """Light type check: ints accepted for floats, None only for optional fields."""
+    if hint is Any:
+        return value
     origin = get_origin(hint)
     if origin is list:
         if not isinstance(value, list):

@@ -9,7 +9,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from deezer_apc.domain.types import BLEND, ITEM, PLAYLIST_ID, SCENARIO, score_col, z_col
+from deezer_apc.config import TuningSettings
+from deezer_apc.domain.types import BLEND, ITEM, PLAYLIST_ID, SCENARIO, ValidationSplit, score_col, z_col
+from deezer_apc.evaluation.metrics import evaluate_frame
+from deezer_apc.logging_utils import get_logger
+
+log = get_logger(__name__)
 
 DEFAULT_KEY = "default"
 EPS = 1e-6
@@ -67,3 +72,56 @@ def top_items(frame: pd.DataFrame, column: str, ids: np.ndarray, k: int) -> np.n
     out = np.full((len(ids), k), -1, np.int64)
     out[c[keep], rank[keep]] = frame[ITEM].to_numpy()[order][keep]
     return out
+
+
+def tune_weights(
+    frame: pd.DataFrame,
+    split: ValidationSplit,
+    names: list[str],
+    start: dict[str, dict[str, float]],
+    settings: TuningSettings,
+    seed: int,
+) -> dict[str, dict[str, float]]:
+    """Greedy coordinate search of blend weights, separately for each scenario (vl6 style).
+
+    For each scenario of ``split`` (use Val-A only!), at most ``settings.max_playlists`` playlists are scored;
+    each generator weight is tried at every value of ``settings.grid`` for ``settings.rounds`` passes and kept
+    if the score improves. A small grid limits overfitting; always confirm the result on Val-B.
+
+    Returns:
+        ``{scenario: {generator: weight}}`` plus ``default`` (copied from ``start``).
+    """
+    rng = np.random.default_rng(seed)
+    scenarios = np.array([str(s) for s in split.queries.scenarios])
+    result = {DEFAULT_KEY: dict(start[DEFAULT_KEY])}
+    for scen in sorted(set(scenarios)):
+        index = np.flatnonzero(scenarios == scen)
+        if len(index) > settings.max_playlists:
+            index = np.sort(rng.choice(index, settings.max_playlists, replace=False))
+        sub_split = split.select(index)
+        rows = frame[PLAYLIST_ID].isin(set(sub_split.queries.ids)).to_numpy()
+        sub = frame.loc[rows, [PLAYLIST_ID, ITEM, "label"]].copy()
+        z = {n: frame.loc[rows, z_col(n)].to_numpy() for n in names if z_col(n) in frame}
+        weights = {n: float(start.get(scen, start[DEFAULT_KEY]).get(n, 0.0)) for n in z}
+        best = _blend_score(sub, z, weights, sub_split)
+        for _ in range(settings.rounds):
+            for n in z:
+                for value in settings.grid:
+                    if value == weights[n]:
+                        continue
+                    trial = {**weights, n: float(value)}
+                    score = _blend_score(sub, z, trial, sub_split)
+                    if score > best + 1e-6:
+                        best, weights = score, trial
+        result[scen] = {n: w for n, w in weights.items() if w}
+        log.info("  tuned %-13s Val-A score %.4f  weights %s", scen, best, result[scen])
+    return result
+
+
+def _blend_score(sub: pd.DataFrame, z: dict[str, np.ndarray], weights: dict[str, float], split) -> float:
+    total = np.zeros(len(sub), np.float32)
+    for n, w in weights.items():
+        if w:
+            total += np.float32(w) * z[n]
+    sub["_blend"] = total
+    return evaluate_frame(sub, "_blend", split).score

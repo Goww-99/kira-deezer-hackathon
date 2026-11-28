@@ -3,7 +3,13 @@
 validation:
   n_val: 10000
 candidates:
-  n_cand: 100
+  n_cand: 200                  # bigger pool: POOL recall was the level-1 ceiling (0.12-0.30)
+tuning:
+  params:                      # python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml
+    candidates.n_cand: [100, 300, 500]
+    candidates.cooc_a: [0.3, 0.8]
+    candidates.cooc_b: [1.0, 3.0]
+    candidates.cooc_c: [0.0, 0.15, 0.5]
 ranking:
   max_neg: 100
   use_catboost: true           # disable if training takes > 20 min

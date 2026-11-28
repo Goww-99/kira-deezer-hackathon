@@ -70,6 +70,8 @@ def dataset_fingerprint(settings: Settings) -> dict[str, Any]:
         "seed": settings.seed,
         "use_audio": d.use_audio,
         "restrict_catalog": d.restrict_catalog,
+        "audio_dim": d.audio_dim if d.use_audio else None,
+        "audio_fit_rows": d.audio_fit_rows if d.use_audio else None,
         "min_playlist_tracks": d.min_playlist_tracks,
     }
 
@@ -97,7 +99,7 @@ def read_raw_dataset(settings: Settings) -> Dataset:
         audio_files = dataset_files(raw, AUDIO)
         if settings.data.use_audio and audio_files:
             with timed(log, "audio embeddings"):
-                audio, n_audio, n_audio_matched = _read_audio(con, audio_files, catalog.n_items)
+                audio, n_audio, n_audio_matched = _read_audio(con, audio_files, catalog.n_items, settings)
     finally:
         con.close()
     stats = LoadStats(
@@ -269,19 +271,63 @@ def _scenarios(has_title: np.ndarray, n_raw: np.ndarray, is_control: np.ndarray)
     return np.array(scen, dtype=object)
 
 
+def _batches(relation: duckdb.DuckDBPyRelation, rows: int):
+    """Arrow record batches of a query result (bounded memory), across DuckDB versions."""
+    for method in ("to_arrow_reader", "fetch_arrow_reader", "record_batch"):
+        if hasattr(relation, method):
+            return getattr(relation, method)(rows)
+    raise RuntimeError("this DuckDB version cannot stream Arrow batches")  # pragma: no cover
+
+
 def _read_audio(
-    con: duckdb.DuckDBPyConnection, files: list[Path], n_items: int
+    con: duckdb.DuckDBPyConnection, files: list[Path], n_items: int, settings: Settings
 ) -> tuple[embeddings.Embeddings, int, int]:
+    """Audio embeddings aligned on the catalogue, streamed in batches and optionally PCA-projected.
+
+    The real audio table is ~8.25M x 1024 int8 (8+ GB): it is never loaded at once. A projection to
+    ``data.audio_dim`` dimensions is fitted on ``data.audio_fit_rows`` sampled tracks, then each batch is
+    projected and re-quantised to int8, so the result costs ``n_items x audio_dim`` bytes.
+    """
+    d = settings.data
     src = _source(files)
     n_rows = con.sql(f"SELECT count(*) FROM {src}").fetchall()[0][0]
-    table = _to_arrow(
-        con.sql(
-            f"""SELECT c.idx, a.audio_embedding AS e, CAST(a.audio_embedding_scale AS FLOAT) AS s
-                FROM {src} a JOIN catalog c ON CAST(a.song_id AS VARCHAR) = c.song_id
-                QUALIFY row_number() OVER (PARTITION BY c.idx) = 1
-                ORDER BY c.idx"""
+    projection = None
+    if d.audio_dim:
+        sample = _to_arrow(
+            con.sql(
+                f"""SELECT audio_embedding AS e, CAST(audio_embedding_scale AS FLOAT) AS s FROM {src}
+                    USING SAMPLE reservoir({int(d.audio_fit_rows)} ROWS) REPEATABLE ({int(settings.seed)})"""
+            )
         )
+        fitted = embeddings.from_arrow(sample["e"], sample["s"])
+        if fitted.dim > d.audio_dim:
+            projection = embeddings.fit_projection(fitted.vectors(np.flatnonzero(fitted.has)), d.audio_dim)
+            log.info(
+                "audio: projecting %d -> %d dims (fitted on %s tracks)",
+                fitted.dim,
+                d.audio_dim,
+                f"{int(fitted.has.sum()):,}",
+            )
+    query = con.sql(
+        f"""SELECT c.idx, a.audio_embedding AS e, CAST(a.audio_embedding_scale AS FLOAT) AS s
+            FROM {src} a JOIN catalog c ON CAST(a.song_id AS VARCHAR) = c.song_id
+            QUALIFY row_number() OVER (PARTITION BY c.idx) = 1
+            ORDER BY c.idx"""
     )
-    index = table["idx"].to_numpy().astype(np.int64)
-    emb = embeddings.from_arrow(table["e"], table["s"])
-    return embeddings.scatter(emb, index, n_items), int(n_rows), len(index)
+    full, matched = None, 0
+    for batch in _batches(query, int(d.audio_batch_rows)):
+        part = embeddings.from_arrow(batch.column("e"), batch.column("s"))
+        if projection is not None:
+            part = embeddings.project(part, projection)
+        index = batch.column("idx").to_numpy().astype(np.int64)
+        if full is None:
+            full = embeddings.scatter(part, index, n_items)
+        else:
+            full.codes[index], full.factor[index] = part.codes, part.factor
+            full.has[index], full.scale[index] = part.has, part.scale
+        matched += len(index)
+    if full is None:
+        full = embeddings.from_codes(
+            np.zeros((n_items, 0), np.int8), np.zeros(n_items, bool), np.zeros(n_items)
+        )
+    return full, int(n_rows), matched

@@ -55,7 +55,8 @@ class Context:
     def _fit_titles(self, titles: np.ndarray) -> None:
         mask = titles != ""
         codes, uniques = pd.factorize(titles[mask])
-        self.title_index = {t: i for i, t in enumerate(uniques)}
+        self.title_list = [str(t) for t in uniques]
+        self.title_index = {t: i for i, t in enumerate(self.title_list)}
         group = sp.csr_matrix(
             (np.ones(len(codes), np.float32), (codes, np.flatnonzero(mask))),
             shape=(len(uniques), len(titles)),

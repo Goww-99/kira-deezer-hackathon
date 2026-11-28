@@ -135,3 +135,20 @@ def test_sql_codes_match_python_factorize(dataset, synthetic_data) -> None:
     np.testing.assert_array_equal(dataset.catalog.album, expected.album)
     np.testing.assert_array_equal(dataset.catalog.popularity_rank, expected.popularity_rank)
     assert isinstance(pd.Series(dataset.catalog.song_ids).iloc[0], str)
+
+
+def test_audio_projection_streamed_in_batches(synthetic_config) -> None:
+    full = read_raw_dataset(load_settings(synthetic_config, ["data.audio_dim=null"]))
+    proj = read_raw_dataset(
+        load_settings(
+            synthetic_config, ["data.audio_dim=4", "data.audio_batch_rows=100", "data.audio_fit_rows=300"]
+        )
+    )
+    assert full.audio.dim == 8 and proj.audio.dim == 4
+    assert proj.audio.codes.dtype == np.int8
+    np.testing.assert_array_equal(proj.audio.has, full.audio.has)
+    np.testing.assert_allclose(proj.audio.scale, full.audio.scale)  # original magnitude kept
+    rows = np.flatnonzero(full.audio.has)[:200]
+    cos_full = full.audio.vectors(rows) @ full.audio.vectors(rows).T
+    cos_proj = proj.audio.vectors(rows) @ proj.audio.vectors(rows).T
+    assert np.corrcoef(cos_full.ravel(), cos_proj.ravel())[0, 1] > 0.8  # similarities mostly preserved

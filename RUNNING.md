@@ -42,10 +42,15 @@ in the same folder (rows would be read twice).
 
 ## 3. Every time new code is pushed
 
+**Local changes:** if you edited files locally (e.g. fixes that were reported back), check whether the new
+commit already contains them (commit message / `RUNNING.md`). If it does, discard yours before pulling:
+`git stash` (keep a copy) or `git checkout -- .` (drop them). Otherwise push them to `run-fixes` first (§6).
+
+
 ```bash
 git checkout Kartikeya && git pull
 source .venv/bin/activate
-pip install -e ".[dev,notebooks]"      # dependencies may have changed
+pip install -e ".[dev,notebooks,text]" # dependencies may have changed (text = multilingual title model)
 pytest -q                              # if this fails on the Mac but the commit says it passed: report it (§5)
 ```
 
@@ -123,7 +128,40 @@ python -m deezer_apc check-submission outputs/submissions/submission_1_<timestam
 Report: the full printed output, the `experiments.csv` row, time and peak memory. **Do not upload**; the user
 decides (the hourly upload slot is shared by the team).
 
-Later levels follow the same pattern (`--level 2`, `--level 3`); this section will list them as they land.
+### Level 1 tuning (ready)
+
+```bash
+time caffeinate -i python -m deezer_apc tune --level 1 --config configs/mac_m4pro.yaml
+```
+
+Tries each value of `tuning.params` in `configs/mac_m4pro.yaml` **one at a time** (n_cand, cooc_a/b/c) on the
+validation split only; no submission is written. Roughly 2–4 minutes per variant (12 variants). It prints a
+table of Val-B scores, best first, and logs every variant to `outputs/experiments.csv` (`tune1:...`).
+Report the table. Do not edit the presets yourself: the team decides what to keep.
+
+### M4 — level 2 modern ensemble (ready)
+
+```bash
+time caffeinate -i python -m deezer_apc run --level 2 --config configs/mac_m4pro.yaml
+```
+or `notebooks/2_ensemble.ipynb`. Expected on the M4 Pro: roughly 30–45 minutes (EASE on 20,000 tracks takes
+about a minute and ~5 GB temporarily; candidate loop ~60–100 ms per playlist; weight search a few minutes),
+peak RAM roughly 12–16 GB. If memory is tight: `--set candidates.n_cand=100` or
+`--set candidates.ease_top=10000`.
+
+Check:
+1. Split `(frozen)`, same id as level 1 (`1af2c75a20`).
+2. **Candidate recall:** one column per generator (`audio` only if audio is loaded). `POOL` must be **higher
+   than level 1's POOL in every scenario** (level 1: 0.117 / 0.220 / 0.212 / 0.207 / 0.240 / 0.300).
+   `title_enc` should be the strongest column for `title_only`.
+3. **Val-B comparison:** `popularity`, `fixed weights`, `tuned weights`. The chosen blend (best of the two on
+   Val-B) must beat level 1 overall (**0.1612**); report per-scenario changes.
+4. Log line `title encoder: sentence-transformers ...` (model downloaded once, ~0.5 GB) or `tfidf`
+   (fallback if the `text` extra is not installed or no internet). Report which one ran.
+5. Submission OK; pools saved in `data/cache/mac_m4pro/level2/` (`cand_val.parquet`, `cand_test.parquet`,
+   `weights.json`, `generators.json`) for level 3.
+
+Later levels follow the same pattern (`--level 3`); this section will list them as they land.
 
 ## 5. How to report back
 
