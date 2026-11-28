@@ -31,7 +31,7 @@ from deezer_apc.candidates.registry import make_generators
 from deezer_apc.config import CandidateSettings, ConfigError, Settings, with_overrides
 from deezer_apc.data import cache
 from deezer_apc.data.loader import load_dataset
-from deezer_apc.domain.types import ValidationSplit
+from deezer_apc.domain.types import PART, ValidationSplit
 from deezer_apc.evaluation.metrics import ScoreReport
 from deezer_apc.evaluation.reports import compare_reports, log_experiment
 from deezer_apc.logging_utils import get_logger, timed
@@ -214,7 +214,8 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
     """``tune --level 3|5``: retrain the rankers per ``ranking.*`` variant on fixed features.
 
     Level 3 computes the features of the level-2 validation pool once (Val-A sampling is redone per variant,
-    so ``max_neg`` / ``stop_fraction`` can vary); level 5 loads the frames of the last ``run --level 5``.
+    so ``max_neg`` / ``stop_fraction`` can vary); level 5 loads the frames of the last ``run --level 5`` and
+    makes the per-scenario choice on the same Val-A half as that run (:func:`val_a_halves`).
     CatBoost is retrained only when a variant changes its inputs. Reported per variant: the best of
     blend / LightGBM / CatBoost / average (/ per-scenario choice) on Val-B.
     """
@@ -225,6 +226,7 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
         get_ranker_split,
         load_artifacts,
         plus_ranking,
+        val_a_halves,
     )
     from deezer_apc.ranking.sampling import sample_training_rows
 
@@ -246,7 +248,12 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
                 "tune --level 5 needs the feature frames of `run --level 5` (same settings)"
             )
         frame, features, pop_val = art.val_frame, art.features, art.pop_val
-        holdout_a = set(split.queries.ids[split.parts == "A"])
+        # same choice half as run --level 5 (the blend was tuned on the other half); max_neg is fixed at
+        # level 5, so the early-stopping rows are the same for every variant: sample them once
+        holdout_a = val_a_halves(split, settings.seed)[1]
+        stop_a = sample_training_rows(
+            frame[(frame[PART] == "A").to_numpy()], settings.ranking.max_neg, settings.seed + 1
+        )
     fallback = fill_order(pop_val, dataset.catalog)
     cats: dict[tuple, object] = {}
     reports: dict[str, ScoreReport] = {}
@@ -255,11 +262,7 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
         variant = with_overrides(settings, overrides)
         if level == 5:
             variant = plus_ranking(variant)
-            train = art.train_rows
-            stop = sample_training_rows(
-                frame[(frame["part"] == "A").to_numpy()], variant.ranking.max_neg, variant.seed + 1
-            )
-            holdout = holdout_a
+            train, stop, holdout = art.train_rows, stop_a, holdout_a
         else:
             train, stop, holdout = holdout_rows(variant, frame, split)
         r = variant.ranking
