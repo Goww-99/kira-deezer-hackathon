@@ -68,3 +68,26 @@ def test_inject_end_to_end(synthetic_config, capsys) -> None:
     assert _module().main(args) == 0
     text = capsys.readouterr().out
     assert "share of ALL hidden tracks" in text and "Injection on Val-B" in text and "VERDICT" in text
+
+
+def test_album_check_runs(synthetic_config, capsys) -> None:
+    from deezer_apc.pipelines.level5_plus import run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+    ]
+    run_level5(load_settings(synthetic_config, base))
+    folder = Path(load_settings(synthetic_config, base).output.dir) / "exports"
+    path = sorted(folder.glob("ranks_synthetic_2*.parquet"))[-1]
+    spec = importlib.util.spec_from_file_location("album_check", SCRIPT.with_name("album_check.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    args = ["--config", str(synthetic_config), "--input", str(path)]
+    for o in base:
+        args += ["--set", o]
+    assert mod.main(args) == 0
+    assert "val_album_ge3" in capsys.readouterr().out
