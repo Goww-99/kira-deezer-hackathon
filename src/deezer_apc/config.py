@@ -160,6 +160,7 @@ class PlusSettings:
     tag: str = ""
     hard_neg: int = 0
     sasrec_features: bool = False
+    late_features: bool = False
 
 
 @dataclass(frozen=True)
@@ -226,6 +227,23 @@ class RankingSettings:
     fixed_choice: dict[str, str] = field(default_factory=dict)
     use_hard_neg: bool = False
     per_scenario: bool = False
+    # stage 2 (pipelines/stage2.py): a second LightGBM re-orders each playlist's stage-1 top ``s2_k``, trained
+    # on the full Val-A pools (cross-fitted halves) and early-stopped on the exact challenge metric
+    s2_enable: bool = False
+    s2_k: int = 150
+    s2_base: str = "auto"  # stage-1 column; auto = p_all, else p_avg, else p_lgbm (fixed rule, never Val-B)
+    s2_truncation: int = 60
+    s2_num_leaves: int = 31
+    s2_min_child_samples: int = 200
+    s2_learning_rate: float = 0.03
+    s2_n_estimators: int = 3000
+    s2_early_stopping: int = 200
+    s2_colsample: float = 0.6
+    s2_subsample: float = 0.8
+    s2_lambda_l2: float = 10.0
+    s2_bag: int = 1
+    s2_alphas: list[float] = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75])
+    s2_low_neg: int = 20
 
 
 @dataclass(frozen=True)

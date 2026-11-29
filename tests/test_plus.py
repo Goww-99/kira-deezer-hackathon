@@ -277,3 +277,43 @@ def test_artist_features_range_and_nan() -> None:
     assert 0 < aff[0] <= 1 and aff[1] == 0 and np.isnan(aff[3])  # related / other genre / no seeds
     rank = artist_pop_rank(ARTIST, ctx.pop)
     assert rank[0] in (0, 1) and set(rank[[0, 1]]) == {0.0, 1.0}
+
+
+def test_late_features_transitions_masking_and_artist() -> None:
+    from deezer_apc.features.late_features import LATE_COLUMNS, LateFeatures
+
+    artist = np.array([0, 0, 1, 1, 2, 3, 3, 4, 4, 5])
+    late = LateFeatures(make_playlists(TRAIN), N, artist, artist, (0.5, 2.0, 0.3, 50_000))
+    queries = make_playlists(
+        [[0], [0], [5, 6]], scenarios=[Scenario.FIRST5, Scenario.TITLE_ONLY, Scenario.TITLE_25RAND]
+    )
+    frame = pd.DataFrame(
+        {
+            "playlist_id": ["p0"] * 4 + ["p1", "p2"],
+            "item": [1, 2, 3, 5, 1, 7],
+            "co_last": np.ones(6, np.float32),
+        }
+    )
+    late.add(frame, queries)
+    assert set(LATE_COLUMNS) <= set(frame.columns)
+    # training: [0,1,2] [0,1,3] [0,2,3] -> after 0: +1 = {1: 2, 2: 1}; within 5: {1: 2, 2: 2, 3: 2}
+    assert frame["trans1_last"].tolist()[:4] == [2, 1, 0, 0]
+    assert frame["trans5_last"].tolist()[:4] == [2, 2, 2, 0]
+    assert frame["fwd_share"].iloc[0] == 1.0 and np.isnan(frame["fwd_share"].iloc[3])  # 1 always after 0
+    assert np.isnan(frame["trans1_last"].iloc[4]) and np.isnan(frame["trans1_last"].iloc[5])  # unordered
+    assert (
+        np.isnan(frame["co_last"].iloc[5]) and frame["co_last"].iloc[0] == 1.0
+    )  # *_last masked on 25rand only
+    assert 0 < frame["art_aff"].iloc[1] <= 1 and frame["art_aff"].iloc[3] == 0  # related artist / other genre
+
+
+def test_late_features_cache_gives_identical_counts() -> None:
+    from deezer_apc.features.late_features import LateFeatures
+
+    artist = np.array([0, 0, 1, 1, 2, 3, 3, 4, 4, 5])
+    late = LateFeatures(make_playlists(TRAIN), N, artist, artist, (0.5, 2.0, 0.3, 50_000))
+    for seed in (0, 1, 0, 5, 0):
+        cached, plain = late._cached_counts(seed), late._counts(seed)
+        for (k1, c1), (k2, c2) in zip(cached, plain, strict=True):
+            assert np.array_equal(k1, k2) and np.array_equal(c1, c2)
+    assert late._cached_counts.cache_info().hits >= 2

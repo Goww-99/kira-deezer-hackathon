@@ -478,3 +478,43 @@ def test_level5_artist_cooc_generator_and_features(synthetic_config) -> None:
 
     plain = artifacts_fingerprint(load_settings(synthetic_config, []), _Split, _Ranker)
     assert not any(k.startswith("artist_cooc_") for k in plain["candidates"])  # old frames stay valid
+
+
+def test_level5_stage2_on_saved_frames(synthetic_config) -> None:
+    from deezer_apc.pipelines.level5_plus import artifacts_fingerprint, get_ranker_split, run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+    ]
+    run_level5(load_settings(synthetic_config, base))
+    folder = load_settings(synthetic_config, base).cache_dir / "level5"
+    stamp = (folder / "val_frame.parquet").stat().st_mtime_ns
+    s2 = [
+        *base,
+        "ranking.s2_enable=true",
+        "ranking.s2_k=20",
+        "ranking.s2_low_neg=3",
+        "ranking.s2_n_estimators=30",
+        "ranking.s2_early_stopping=10",
+        "ranking.s2_min_child_samples=5",
+        "plus.late_features=true",
+        "ranking.zoo=[{lgbm_num_leaves: 7}]",
+    ]
+    plain, staged = load_settings(synthetic_config, base), load_settings(synthetic_config, s2)
+    from deezer_apc.data.loader import load_dataset
+    from deezer_apc.pipelines.common import get_split
+
+    dataset = load_dataset(plain)
+    frozen = get_split(plain, dataset)
+    ranker = get_ranker_split(plain, dataset, frozen)
+    assert artifacts_fingerprint(plain, frozen, ranker) == artifacts_fingerprint(staged, frozen, ranker)
+    for per_scenario in ("false", "true"):
+        result = run_level5(load_settings(synthetic_config, [*s2, f"ranking.per_scenario={per_scenario}"]))
+        assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # stage 2: saved frames reused
+        assert "stage 2" in result.reports and "stage 2: K=20" in result.text
+        assert "VERDICT" in result.text and "rank export" in result.text
+        assert result.submission.rows == 50 * 36

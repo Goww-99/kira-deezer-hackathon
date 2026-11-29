@@ -167,6 +167,38 @@ caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml \
   command, candidate recall table, Val-B table, NDCG / Recall, VERDICT, export path, time, peak memory.
 - If memory gets tight: stop, add `--set plus.chunk_playlists=1500`, restart.
 
+### AIR FINAL-S2 — 29 Nov morning: run THIS now, instead of the FINAL / REBUILD above (~60–80 min, no rebuild)
+
+On the Pro, the "late features" gave +0.0027 (Val-B 0.1950 -> 0.1977, leaderboard 0.195 -> 0.197), and a new
+**stage-2 reranker** is being tested there. This step gives the Air the same two upgrades on its **own** saved
+`_r25k` frames (its own ranker split: a different model, which is what the morning blend needs):
+
+- `plus.late_features=true`: extra columns added to the saved frames at run time (related-artist affinity
+  `art_aff`, artist / album popularity ranks, next-track transitions); computed from playlists that exclude the
+  scored ones. No rebuild.
+- `ranking.s2_enable=true`: a second LightGBM re-orders each playlist's top 150, trained on the full Val-A pools
+  (the hard calls around rank 50 that the first ranker never sees), cross-fitted on the two Val-A halves and
+  early-stopped on the exact challenge metric. New Val-B row `stage 2`.
+
+```bash
+git pull
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml   --set plus.tag=_r25k --set plus.ranker_playlists=25000 --set plus.ranker_seed=8   --set ranking.lgbm_bag=3 --set ranking.catboost_bag=1   --set plus.late_features=true   --set ranking.s2_enable=true --set ranking.per_scenario=false
+```
+
+- **Only if** the folder `<cache_dir>/mac_air/level5_r25k/` already contains a `sasrec_plus_*.pt` file (from an
+  earlier FINAL), also add `--set plus.sasrec_features=true --set sequence.epochs=10`. If there is no such file,
+  do **not** add it (training SASRec would take too long now).
+- **Check:** "reusing saved feature frames" (if it says "do not match": stop and report); the line
+  `late features on the saved frames … done in …`; the two stage-2 `LightGBM: … best iteration N` lines (N > 50,
+  < 3000); the line `stage 2: K=150, base=…, alpha=…, out-of-fold Val-A score base=… stage 2=… (delta …)`; the
+  Val-B table (rows `stage 2`, `LightGBM + CatBoost`); the VERDICT; the `rank export (for blend): …` path.
+- **If memory gets tight** (swap grows fast or the run is killed): rerun the same command without
+  `--set plus.late_features=true`.
+- **As soon as it ends:** AirDrop the export file `outputs/exports/ranks_mac_air_r25k_<time>.parquet` to the
+  MacBook Pro (into its `outputs/exports/`), **by 10:00 at the latest**; then write
+  `run_reports/2026-11-29_air_final_s2.md` (command, Val-B table with NDCG / Recall, the full `stage 2:` line,
+  VERDICT, export path, time, peak RSS) and commit + push it to `Kartikeya_2`. Do not upload any CSV.
+
 ### MORNING — send the final ranking to the MacBook Pro (1 min)
 
 Every level-5 run now also writes `outputs/exports/ranks_mac_air<tag>_<time>.parquet` (path printed as
