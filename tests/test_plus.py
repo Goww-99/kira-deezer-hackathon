@@ -240,3 +240,40 @@ def test_sequence_generator_scores_precomputed_top_tracks() -> None:
     scores = gen.score(queries[0])
     assert list(top_k(scores, 3, np.zeros(0, np.int64), True)) == [7, 2, 5]
     assert gen.score(queries[1]) is None  # no track for that playlist
+
+
+ARTIST = np.array(
+    [0, 0, 1, 1, 2, 3, 3, 4, 4, 5]
+)  # tracks 0-4: artists 0-2 (genre A), 5-9: artists 3-5 (genre B)
+
+
+def test_artist_affinity_and_related_artist_generator() -> None:
+    from deezer_apc.candidates.artist_cooc import ArtistCoocGenerator, artist_affinity
+
+    ctx = Context(make_playlists(TRAIN), N)
+    settings = CandidateSettings(artist_cooc_k=5, artist_cooc_tracks=2, artist_cooc_self=0.3)
+    scores = artist_affinity(ctx, ARTIST, settings).scores(ARTIST[[0]])
+    assert scores[1] > 0 and scores[2] > 0  # artists sharing playlists with artist 0
+    assert scores[3] == scores[4] == scores[5] == 0  # the other genre never co-occurs
+    gen = ArtistCoocGenerator(ctx, ARTIST, settings)
+    out = gen.score(_q([0]))
+    assert (np.diff(out.indices) > 0).all()
+    values = out.gather(np.arange(N))
+    assert values[2] > 0 and values[3] > 0 and (values[5:] == 0).all()  # related artist's tracks only
+    assert values[2] > values[1]  # own artist (1 = artist 0) is down-weighted
+    assert gen.score(_q([])) is None
+
+
+def test_artist_features_range_and_nan() -> None:
+    from deezer_apc.candidates.artist_cooc import artist_affinity
+    from deezer_apc.features.artist_features import add_artist_features, artist_pop_rank
+
+    ctx = Context(make_playlists(TRAIN), N)
+    queries = make_playlists([[0], []])
+    frame = pd.DataFrame({"playlist_id": ["p0", "p0", "p0", "p1"], "item": [2, 5, 1, 3]})
+    queries = queries.__class__(**{**queries.__dict__, "ids": np.array(["p0", "p1"], dtype=object)})
+    add_artist_features(frame, queries, artist_affinity(ctx, ARTIST, CandidateSettings()), ARTIST, ctx.pop)
+    aff = frame["art_aff"].to_numpy()
+    assert 0 < aff[0] <= 1 and aff[1] == 0 and np.isnan(aff[3])  # related / other genre / no seeds
+    rank = artist_pop_rank(ARTIST, ctx.pop)
+    assert rank[0] in (0, 1) and set(rank[[0, 1]]) == {0.0, 1.0}

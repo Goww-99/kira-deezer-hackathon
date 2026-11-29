@@ -136,7 +136,7 @@ caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml \
 - **Report** as `run_reports/2026-11-29_final_mac_air.md`: the full command used, the Val-B table, NDCG / Recall of
   the chosen model, the verdict line, time and peak memory.
 
-### REBUILD (after the FINAL): SASRec as a candidate source + hard negatives (~2.5–3.5 h)
+### REBUILD (after the FINAL): SASRec + related-artist candidate sources + hard negatives (~3–3.5 h)
 
 A new level-5 build in its own folder (`plus.tag=_seq`; the `_r25k` frames, submission and export stay).
 New: the generator `seq` adds SASRec's top tracks to every candidate pool (more of the hidden tracks get a
@@ -149,13 +149,17 @@ git pull
 mkdir -p data/cache/mac_air/level5_seq && cp data/cache/mac_air/level5_r25k/sasrec_plus_*.pt data/cache/mac_air/level5_seq/
 caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml \
   --set plus.tag=_seq --set plus.ranker_playlists=25000 --set plus.ranker_seed=8 \
-  --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd, seq]" \
+  --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd, seq, artist_cooc]" \
   --set plus.hard_neg=50 --set plus.sasrec_features=true --set sequence.epochs=10 \
   --set ranking.lgbm_bag=3 --set ranking.catboost_bag=2 \
   --set "ranking.zoo=[<same list as the FINAL>]"
 ```
 
-- **Check:** a `seq` column in the candidate recall table and POOL higher than round 2's in most scenarios;
+- Also new: `artist_cooc` proposes the top tracks of the **related artists** (artists that share playlists with
+  the seeds' artists; the `artist` generator only has the seeds' own artists) and adds the features `art_aff`
+  (related-artist score) and `artist_pop_rank`.
+- **Check:** `seq` and `artist_cooc` columns in the candidate recall table and POOL higher than round 2's in most
+  scenarios; `art_aff` in the feature importance;
   `SASRec epoch` lines only if the model was not reused; the VERDICT line; the `rank export (for blend)` path.
 - **Then, if it finishes before ~09:00:** the same command plus `--set ranking.use_hard_neg=true` (~1 h, no
   rebuild: trains on the hard negatives too; VERDICT decides).

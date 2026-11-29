@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from deezer_apc.candidates.artist import ArtistGenerator
+from deezer_apc.candidates.artist_cooc import ArtistCoocGenerator
 from deezer_apc.candidates.base import Generator
 from deezer_apc.candidates.context import Context
 from deezer_apc.candidates.cooccurrence import CooccurrenceGenerator
@@ -64,6 +65,7 @@ FACTORIES: dict[str, Factory] = {
     "artist": _artist,
     "rp3": lambda ctx, s, r: RP3BetaGenerator(ctx, s),
     "svd": lambda ctx, s, r: PureSVDGenerator(ctx, s),
+    "artist_cooc": lambda ctx, s, r: None if r.artist is None else ArtistCoocGenerator(ctx, r.artist, s),
     "seq": lambda ctx, s, r: None if r.sequence is None else SequenceGenerator(r.sequence, s.n_cand),
 }
 

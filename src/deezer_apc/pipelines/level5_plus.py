@@ -57,6 +57,7 @@ from deezer_apc.evaluation.reports import (
     log_experiment,
     previous_best,
 )
+from deezer_apc.features.artist_features import add_artist_features
 from deezer_apc.features.pair_features import add_pair_features
 from deezer_apc.features.ranker_features import add_features, feature_columns
 from deezer_apc.logging_utils import get_logger, timed
@@ -322,6 +323,7 @@ def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split:
             k: v
             for k, v in s["candidates"].items()
             if not (k.startswith("svd_") and "svd" not in settings.plus.generators)
+            and not (k.startswith("artist_cooc_") and "artist_cooc" not in settings.plus.generators)
         },
         "plus": plus,
         "start_weights": s["level2"]["weights"],
@@ -465,13 +467,16 @@ def _validation_frame(settings, dataset, split: ValidationSplit, ctx, gens, name
             settings.seed,
         )
     apply_blend(frame, weights)
-    _features(settings, dataset, frame, split.queries, ctx, names)
+    _features(settings, dataset, frame, split.queries, ctx, names, gens)
     frame[PART] = frame[PLAYLIST_ID].map(dict(zip(split.queries.ids, split.parts, strict=True)))
     return frame, weights, recall
 
 
-def _features(settings, dataset, frame, queries, ctx, names) -> None:
+def _features(settings, dataset, frame, queries, ctx, names, gens=()) -> None:
     add_features(frame, queries, names, ctx.pop, dataset.catalog, dataset.collab, dataset.audio)
+    affinity = next((g.affinity for g in gens if g.name == "artist_cooc"), None)
+    if affinity is not None:  # with the artist_cooc generator: art_aff + artist_pop_rank
+        add_artist_features(frame, queries, affinity, dataset.catalog.artist, ctx.pop)
     add_pair_features(frame, queries, ctx.X, ctx.Xc, ctx.pop, dataset.catalog, settings.plus.pair_max_rows)
 
 
@@ -484,7 +489,7 @@ def _ranker_rows(settings, dataset, split: ValidationSplit, ctx, gens, names, we
             gens, part.queries, settings.candidates, (part.hidden_offsets, part.hidden_items), log_every=0
         )
         frame = apply_blend(add_zscores(pool.frame, names), weights)
-        _features(settings, dataset, frame, part.queries, ctx, names)
+        _features(settings, dataset, frame, part.queries, ctx, names, gens)
         parts.append(
             sample_training_rows(
                 frame, settings.ranking.max_neg, settings.seed + start, settings.plus.hard_neg
@@ -508,5 +513,5 @@ def _test_frame(settings, dataset, names, weights, resources) -> tuple[Context, 
     gens = make_generators(names, ctx, settings.candidates, resources)
     pool = build_candidates(gens, dataset.test, settings.candidates)
     frame = apply_blend(add_zscores(pool.frame, names), weights)
-    _features(settings, dataset, frame, dataset.test, ctx, names)
+    _features(settings, dataset, frame, dataset.test, ctx, names, gens)
     return ctx, frame

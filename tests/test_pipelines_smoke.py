@@ -447,3 +447,34 @@ def test_level5_sasrec_generator_and_hard_negatives(synthetic_config) -> None:
     stamp = (folder / "train_rows.parquet").stat().st_mtime_ns
     hard = run_level5(load_settings(synthetic_config, [*base, "ranking.use_hard_neg=true"]))
     assert (folder / "train_rows.parquet").stat().st_mtime_ns == stamp and "VERDICT" in hard.text
+
+
+def test_level5_artist_cooc_generator_and_features(synthetic_config) -> None:
+    import json
+
+    from deezer_apc.pipelines.level5_plus import artifacts_fingerprint, run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "plus.tag=_art",
+        "plus.generators=[pop, title, cooc, rp3, artist, artist_cooc]",
+    ]
+    settings = load_settings(synthetic_config, base)
+    result = run_level5(settings)
+    assert "artist_cooc" in result.candidate_recall.columns
+    saved = json.loads((settings.cache_dir / "level5_art" / "artifacts.json").read_text(encoding="utf-8"))
+    assert {"art_aff", "artist_pop_rank", "s_artist_cooc"} <= set(saved["features"])
+
+    class _Split:
+        split_id = "x"
+
+    class _Ranker:
+        class queries:  # noqa: N801
+            ids = ["a"]
+
+    plain = artifacts_fingerprint(load_settings(synthetic_config, []), _Split, _Ranker)
+    assert not any(k.startswith("artist_cooc_") for k in plain["candidates"])  # old frames stay valid

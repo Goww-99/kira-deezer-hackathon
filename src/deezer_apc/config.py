@@ -80,6 +80,9 @@ class CandidateSettings:
     svd_top: int = 200_000
     svd_factors: int = 128
     svd_iter: int = 4
+    artist_cooc_k: int = 30
+    artist_cooc_tracks: int = 10
+    artist_cooc_self: float = 0.3
 
 
 def _level1_weights() -> dict[str, dict[str, float]]:

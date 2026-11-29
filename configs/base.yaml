@@ -47,6 +47,9 @@ candidates:
   svd_top: 200000              # PureSVD: most popular tracks factorised
   svd_factors: 128             # PureSVD: latent factors
   svd_iter: 4                  # PureSVD: randomized-SVD power iterations
+  artist_cooc_k: 30            # artist_cooc: related artists kept per playlist
+  artist_cooc_tracks: 10       # artist_cooc: most played tracks proposed per related artist
+  artist_cooc_self: 0.3        # artist_cooc: weight of the seeds' own artists (the artist generator has them)
 
 level1:                        # baseline: z-scores of each generator, weighted sum per scenario
   generators: [pop, title, cooc]
