@@ -116,7 +116,7 @@ python -m deezer_apc check-submission --config configs/mac_m4pro.yaml outputs/su
 ```
 
 Each run prints a Val-B table and a `VERDICT` line, and appends to `outputs/experiments.csv`.
-A full walk-through with what to check at each step is in [RUNNING.md](RUNNING.md).
+A full walk-through with what to check at each step is in [ORCHESTRATION.md](ORCHESTRATION.md).
 
 ### Quick check without the real data
 
@@ -163,8 +163,7 @@ sequence / submission ← pipelines ← cli / notebooks` (enforced by `tests/tes
 | File | Contents |
 |---|---|
 | [HANDOVER.md](HANDOVER.md) | task, data, architecture and build order (source of truth) |
-| [RUNNING.md](RUNNING.md) | run-machine guide: every command and what to check |
-| [AIR_RUN.md](AIR_RUN.md) | MacBook Air guide |
+| [ORCHESTRATION.md](ORCHESTRATION.md) | how the two run machines worked: rules, timeline, every command and what to check |
 | [rules.md](rules.md) | hackathon rules |
 | [AGENT_STRATEGIES.md](AGENT_STRATEGIES.md) | how we worked with coding agents |
 | [run_reports/](run_reports/) | 40+ run reports, one per real-data run, named by date |

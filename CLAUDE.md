@@ -1,9 +1,9 @@
 # CLAUDE.md — rules for this repository
 
-> **On the MacBook Air (branch `Kartikeya_2`)?** Follow [`AIR_RUN.md`](AIR_RUN.md).
+> **On the MacBook Air (branch `Kartikeya_2`)?** Follow [`ORCHESTRATION.md`](ORCHESTRATION.md), Part B.
 >
 > **On the run machine (MacBook Pro M4 Pro that runs the pipeline on real data)?** Follow
-> [`RUNNING.md`](RUNNING.md) instead of the development rules below: run, check, report; small fixes only on
+> [`ORCHESTRATION.md`](ORCHESTRATION.md) (Part A) instead of the development rules below: run, check, report; small fixes only on
 > the `run-fixes` branch.
 
 Read `HANDOVER.md` fully before any work. It is the source of truth for the task, data, architecture and build order.
@@ -26,7 +26,7 @@ guide for the current level (`1_GUIDE.md` … `4_GUIDE.md`) → `reference/offic
 - `pytest -q`, `ruff check .`, `ruff format --check .` all clean.
 - Every implemented CLI command run once end to end on the synthetic data (tests cover this; add a test when a
   command is added).
-- `README.md` status table and `RUNNING.md` §4 updated for the new milestone (commands + what to check).
+- `README.md` status table and `ORCHESTRATION.md` §A.4 updated for the new milestone (commands + what to check).
 
 ## Never
 - Regenerate or edit the frozen validation split without asking.
