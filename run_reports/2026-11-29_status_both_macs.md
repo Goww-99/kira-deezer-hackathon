@@ -70,3 +70,18 @@ v2 (`2026-11-29_air_inject_v2.md`): rule m=4, N=50, P=0 (no promotion: protect<3
 is inflated by choosing among ~300 rules, it injects at the very top (position 0), and title_25rand is lower than v1.
 
 **FINAL PICK: `submission_inject_20261129-090824.csv` (v1, Val-B 0.1997).** No more experiments.
+
+## UPDATE 10:00 — v3 (album of the last seeds, on top of fixed v1): below the +0.0010 bar -> keep v1
+
+| Run | Val-A | Val-B | vs v1 | Report |
+|---|---|---|---|---|
+| v1 rebuilt (`--fixed album=3,12,5`), both Macs | 0.2035 | 0.1997 | sanity OK | — |
+| Air: + album_last2 (2, 20, 0) + album_last3 (3, 20, 0) | 0.2056 | **0.2004** | +0.0007 | `2026-11-29_air_inject_v3.md` |
+| Pro: + album_last1 | no gain | 0.1997 | 0 | `2026-11-29_pro_inject_v3.md` |
+| Pro: + album_last5 (2, 12, 20) | 0.2042 | 0.1995 | -0.0002 | `2026-11-29_pro_inject_v3.md` |
+
+album_last2 gains where expected (first10 +0.0013, title_10 +0.0010) but +0.0007 is below the +0.0010 bar set for
+the last upload; album_last5 shows Val-A gains of this size do not hold on Val-B; it also injects at position 0.
+Known cosmetic issue: the diagnostic table repeats the plain album columns for album_last<L> (scores unaffected).
+
+**FINAL PICK (unchanged): `submission_inject_20261129-090824.csv` (v1, Val-B 0.1997).** End of experiments.
