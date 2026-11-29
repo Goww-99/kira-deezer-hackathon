@@ -34,7 +34,8 @@ from deezer_apc.submission.writer import fill_predictions
 log = get_logger(__name__)
 LABELS = {"blend": BLEND, "LightGBM": "p_lgbm", "CatBoost": "p_cat", "LightGBM + CatBoost": "p_avg"}
 MIX_LABEL, MIX_COLUMN = "per-scenario choice", "p_mix"
-COLUMNS = {**LABELS, MIX_LABEL: MIX_COLUMN}
+S2_LABEL, S2_COLUMN = "stage 2", "p_s2"
+COLUMNS = {**LABELS, S2_LABEL: S2_COLUMN, MIX_LABEL: MIX_COLUMN}
 ALL_LABEL, ALL_COLUMN = "all models", "p_all"
 ZOO_LABEL, ZOO_COLUMN = "zoo", "p_zoo"
 CAT_BAG_SEED_STEP = 101  # seeds of the extra CatBoost models: seed + k * step
@@ -158,6 +159,8 @@ def _label_columns(rows: pd.DataFrame) -> dict[str, str]:
     out.update({f"{ZOO_LABEL}{i}": f"{ZOO_COLUMN}{i}" for i in zoo})
     if ALL_COLUMN in rows:
         out[ALL_LABEL] = ALL_COLUMN
+    if S2_COLUMN in rows:
+        out[S2_LABEL] = S2_COLUMN
     if MIX_COLUMN in rows:
         out[MIX_LABEL] = MIX_COLUMN
     return out
@@ -233,15 +236,32 @@ def assess_rows(
     val_b = split.select(b_mask)
     b_rows = frame[frame[PLAYLIST_ID].isin(set(val_b.queries.ids)).to_numpy()].copy()
     score(b_rows, models, features)
-    choice = None
+    h_rows = None
     if settings.ranking.per_scenario and holdout_ids:
-        hold = split.select(pd.Index(split.queries.ids).isin(holdout_ids))
         h_rows = frame[frame[PLAYLIST_ID].isin(holdout_ids).to_numpy()].copy()
         score(h_rows, models, features)
+    reports, choice = assess_scored(settings, h_rows, b_rows, split, holdout_ids, fallback)
+    return reports, choice, b_rows
+
+
+def assess_scored(
+    settings: Settings,
+    h_rows: pd.DataFrame | None,
+    b_rows: pd.DataFrame,
+    split: ValidationSplit,
+    holdout_ids: set,
+    fallback: np.ndarray,
+) -> tuple[dict[str, ScoreReport], dict[str, str] | None]:
+    """Val-B reports of already scored rows; with ``ranking.per_scenario`` (and ``h_rows``) the per-scenario
+    choice is made on the hold-out rows and added to ``b_rows`` as ``p_mix``."""
+    val_b = split.select(split.parts == "B")
+    choice = None
+    if settings.ranking.per_scenario and holdout_ids and h_rows is not None:
+        hold = split.select(pd.Index(split.queries.ids).isin(holdout_ids))
         choice = scenario_choice(reports_by_label(h_rows, hold, fallback), settings.ranking.fixed_choice)
         add_mix(b_rows, choice)
         log.info("per-scenario choice (on %s held-out Val-A playlists): %s", f"{len(hold):,}", choice)
-    return reports_by_label(b_rows, val_b, fallback), choice, b_rows
+    return reports_by_label(b_rows, val_b, fallback), choice
 
 
 def apply_choice(frame: pd.DataFrame, label: str, choice: dict[str, str] | None) -> str:

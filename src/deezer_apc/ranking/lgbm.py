@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import time
+from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
@@ -18,9 +19,18 @@ EVAL_AT = 50
 
 
 def train_lgbm(
-    train: pd.DataFrame, stop: pd.DataFrame, features: list[str], settings: RankingSettings, seed: int
+    train: pd.DataFrame,
+    stop: pd.DataFrame,
+    features: list[str],
+    settings: RankingSettings,
+    seed: int,
+    eval_metric: Callable | None = None,
+    params: dict | None = None,
 ):
     """Fit an ``LGBMRanker`` on ``train``, early-stopping on ``stop`` (both grouped by playlist).
+
+    ``eval_metric`` (a LightGBM custom metric ``(y, pred, weight, group) -> (name, value, higher_better)``)
+    replaces the built-in NDCG@50 for early stopping; ``params`` adds or overrides constructor arguments.
 
     Returns:
         The fitted model (``best_iteration_`` is used for prediction).
@@ -40,6 +50,8 @@ def train_lgbm(
         lambdarank_truncation_level=settings.lgbm_truncation_level,
         random_state=seed,
         verbose=-1,
+        **({"metric": "None"} if eval_metric is not None else {}),
+        **(params or {}),
     )
     if "eval_X" in inspect.signature(model.fit).parameters:  # LightGBM >= 4.7
         evaluation = {"eval_X": (stop[features],), "eval_y": (stop[LABEL],)}
@@ -50,7 +62,7 @@ def train_lgbm(
         train[LABEL],
         group=group_sizes(train),
         eval_group=[group_sizes(stop)],
-        eval_at=[EVAL_AT],
+        **({"eval_metric": eval_metric} if eval_metric is not None else {"eval_at": [EVAL_AT]}),
         callbacks=[lgb.early_stopping(settings.early_stopping_rounds, verbose=False)],
         **evaluation,
     )

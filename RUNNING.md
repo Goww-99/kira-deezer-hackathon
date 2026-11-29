@@ -417,6 +417,19 @@ caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml
 
 ### Schedule and pick rules for the rest of the night (decided in advance)
 
+> **07:30 CHANGE (to save time): stop FINAL C now (Ctrl-C), `git pull`, then run in this order:**
+> 1. **FINAL D** (stage 2, section 2b below) **right away**: ~75–85 min, ends ~09:00.
+> 2. **FINAL C-light** right after FINAL D (~60–70 min, ends ~10:10): FINAL C's command below but with
+>    `--set ranking.catboost_bag=1` and **without** the `ranking.zoo` line (the zoo and the second CatBoost added
+>    nothing in FINAL B: zoo models and the per-scenario choice were within 0.0002, and they cost ~55 min):
+>    ```bash
+>    caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml >      --set data.audio_center=true >      --set ranking.lgbm_bag=3 --set ranking.catboost_bag=1 --set ranking.catboost_iterations=2000 >      --set plus.late_features=true
+>    ```
+>    Same checks and report as FINAL C (`run_reports/2026-11-29_final_c_mac_m4pro.md`).
+> 3. **Blend (~10:15):** FINAL B + FINAL D + FINAL C-light exports (+ the Air's, if any), step 3 below.
+> If FINAL D fails: report the error, then run FINAL C-light anyway (the blend of B + C-light is the fallback).
+
+
 The MacBook Air is paused until ~07:30, so **this Mac produces two different models itself** for the blend:
 
 1. **FINAL B** (right after FINAL, ~1.5–2 h): see above. Writes `outputs/exports/ranks_mac_m4pro_final_<time>.parquet`.
@@ -435,8 +448,26 @@ The MacBook Air is paused until ~07:30, so **this Mac produces two different mod
      SASRec loaded (`sasrec_plus_19e45701.pt`), the VERDICT, `rank export (for blend): …ranks_mac_m4pro_<time>`.
    - Report `run_reports/2026-11-29_final_c_mac_m4pro.md` (command, Val-B table, NDCG / Recall, VERDICT, export,
      time, peak RSS).
-3. **Blend (~09:30–10:00):** FINAL B + FINAL C, plus the Air's latest export if one has arrived by then:
-   `blend --config configs/mac_m4pro.yaml --inputs <final B export> <final C export> [<air export>]`.
+2b. **FINAL D — stage 2** (runs FIRST now, see the 07:30 change above; ~75–85 min,
+   no rebuild): FINAL B's `_final` frames + late features, a lighter stage 1 (no zoo, one CatBoost) and the new
+   **stage-2 reranker** (`ranking.s2_enable`): a second LightGBM re-orders each playlist's top 150, trained on the
+   full Val-A pools (real hard negatives around rank 50, which stage 1 never sees), cross-fitted on the two Val-A
+   halves and early-stopped on the exact challenge metric. It adds the label `stage 2` (column `p_s2`).
+
+   ```bash
+   caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml      --set plus.tag=_final      --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd]"      --set plus.ranker_playlists=45000      --set ranking.lgbm_bag=3 --set ranking.catboost_bag=1 --set ranking.catboost_iterations=2000      --set data.audio_center=true --set plus.late_features=true      --set ranking.s2_enable=true --set ranking.per_scenario=false
+   ```
+   - **Check:** "reusing saved feature frames" (if "do not match": stop); SASRec loaded; the two stage-2 lines
+     `LightGBM: … training rows, best iteration N` (N should be > 50 and < 3000); the line
+     `stage 2: K=150, base=p_avg, alpha=…, best iterations=[…], out-of-fold Val-A score base=… stage 2=…
+     (delta …)`; the Val-B row `stage 2`; the VERDICT; the `rank export` line.
+   - If it fails or runs out of memory: report the error and skip it (FINAL B stays the incumbent).
+   - Report `run_reports/2026-11-29_final_d_mac_m4pro.md`: command, Val-B table (with NDCG / Recall of `stage 2`
+     and of `LightGBM + CatBoost`), the full `stage 2:` line, VERDICT, export, time, peak RSS.
+   - **Pick rule for stage 2:** use FINAL D's file only if its VERDICT is NEW BEST (Val-B > 0.1987, i.e. FINAL B
+     + 0.001) **and** the out-of-fold Val-A delta is > 0. Otherwise its export still goes into the blend.
+3. **Blend (~09:30–10:00):** FINAL B + FINAL C (+ FINAL D), plus the Air's latest export if one has arrived by then:
+   `blend --config configs/mac_m4pro.yaml --inputs <final B export> <final C export> [<final D export>] [<air export>]`.
    Report `run_reports/2026-11-29_blend_mac_m4pro.md`.
 4. **If FINAL B's Val-B is more than 0.0015 below FINAL's:** replace FINAL C by FINAL B's command with
    `--set plus.late_features=false` (the late features hurt; this gives the FINAL model's export instead).
