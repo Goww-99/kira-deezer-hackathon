@@ -13,10 +13,19 @@ Public leaderboard: 7th; top teams 0.210.
 |---|---|---|---|---|
 | FINAL B (current best) | Pro | **0.1977** | — | `2026-11-29_final_b_mac_m4pro.md` |
 | FINAL D (stage-2 reranker) | Pro | 0.1974 | -0.0003 | `2026-11-29_final_d_mac_m4pro.md` |
+| FINAL C-light (original level-5 frames + late features) | Pro | 0.1971 | -0.0006 | `2026-11-29_final_c_mac_m4pro.md` |
 | Air FINAL-S2 (stage 2, 25k ranker) | Air | 0.1957 | -0.0020 | `2026-11-29_air_final_s2.md` |
 | `blend` Pro FINAL B + Air FINAL-S2 | Air | 0.1975 | -0.0002 | `2026-11-29_air_blend.md` |
 | recall blend (linear / log / RRF), Val-A pick | Air | 0.1979 | +0.0002 | `2026-11-29_air_recall_blend.md` |
 | RRF of uploaded submissions (FB + L5s + L5) | laptop | — | public 0.197 (same) | — |
+| `rerank_export.py` k=150 (nb_max 0.05; nb_vote / prf hurt) | Air | 0.1979 | +0.0002 | `2026-11-29_air_rerank.md` |
+
+## FINAL DECISION (08:50)
+
+The rerank was the last new-signal experiment and it is flat too: near-duplicate neighbours help only at the
+smallest weight, the sharp neighbour vote and the top-10 similarity lower Val-A at every weight (the rankers
+already carry user-kNN / embedding signals). **No further runs. Keep `submission_final_b.csv` selected.**
+The Pro's k=300 rerank is cancelled (same signals, a wider window cannot change this).
 
 **Reading:** every reranking or blend of the existing rankers lands within ±0.0003. The two rankers share the same
 generators and features, so combining them adds nothing. Only a *new signal* can move the score.
