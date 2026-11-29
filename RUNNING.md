@@ -357,7 +357,7 @@ beats the best earlier level-5/6 Val-B in `outputs/experiments.csv` by more than
 
 | Part | Rule | If the rule fails |
 |---|---|---|
-| `ranking.zoo` | the **2 best tune-5 variants by Recall** (from the `[NDCG …, Recall …]` lines) whose overall score is ≥ current settings − 0.0005, written as overrides, e.g. `{catboost_loss: QuerySoftMax}` | fewer entries (0–1) |
+| `ranking.zoo` | always `{lgbm_objective: binary}` (pointwise LightGBM: cheap, recall-friendly), plus the **2 best tune-5 variants by Recall** (from the `[NDCG …, Recall …]` lines) whose overall score is ≥ current settings − 0.0005, written as overrides, e.g. `{catboost_loss: QuerySoftMax}` | fewer entries (0–1) |
 | `data.audio_center=true` | audio study: `centred PCA -> int8 (fix)` beats `pipeline now` by ≥ 0.03 overlap@50 at dim 128 | leave out |
 | `data.audio_dim=256` | with the fix on: `centred … 256` beats `centred … 128` by ≥ 0.03 overlap@50 | keep 128 |
 | `candidates.n_cand=250` | tune 5 `Recall@k` of the best variant: R@200 ≥ 0.8 × pool (ranking already finds most of the pool, so the pool limits) | keep 200 |
@@ -368,9 +368,9 @@ git pull
 caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml \
   --set plus.tag=_final \
   --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd]" \
-  --set plus.ranker_playlists=45000 \
+  --set plus.ranker_playlists=45000 --set plus.hard_neg=50 \
   --set ranking.lgbm_bag=3 --set ranking.catboost_bag=2 \
-  --set "ranking.zoo=[{<best recall variant>}, {<second>}]" \
+  --set "ranking.zoo=[{lgbm_objective: binary}, {<best recall variant>}, {<second>}]" \
   [--set data.audio_center=true] [--set data.audio_dim=256] [--set candidates.n_cand=250]
 ```
 
@@ -382,6 +382,58 @@ caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml
 - **Report** as `run_reports/2026-11-29_final_mac_m4pro.md`: the full command used, the Val-B table, NDCG / Recall
   of the chosen model, per-scenario choice, the verdict line, time and peak RSS.
 - If memory gets tight (swap growing): stop, add `--set plus.chunk_playlists=2500`, restart (splits are saved).
+- `plus.hard_neg=50` also saves 50 *hard* negatives per ranker playlist (highest blend score among the negatives
+  not drawn), flagged. FINAL does **not** train on them (default); FINAL B below does.
+
+### FINAL B on the M4 Pro — re-run on the FINAL's frames (right after FINAL, ~1.5–2 h, no rebuild)
+
+The FINAL started at 01:35 on code `e2671f8`: its frames have **no hard negatives** (so `use_hard_neg` is not
+possible) and it writes **no rank export** (needed for the morning blend). FINAL B fixes the export and adds
+the cheap extras on the **same frames**:
+
+```bash
+git pull
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml \
+  --set plus.tag=_final \
+  --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd]" \
+  --set plus.ranker_playlists=45000 \
+  --set ranking.lgbm_bag=3 --set ranking.catboost_bag=2 \
+  --set "ranking.zoo=[{lgbm_truncation_level: 200}, {catboost_loss: QuerySoftMax}, {lgbm_objective: binary}]" \
+  --set data.audio_center=true \
+  [--set plus.late_features=true]   # only if that option exists after `git pull` (see below)
+```
+
+- Exactly the FINAL's `--set` list (do **not** add `plus.hard_neg`: that would rebuild for ~4 h), plus the
+  `binary` zoo entry and, if available, `plus.late_features=true` (new features added on the saved frames:
+  related-artist affinity, artist/album popularity rank, next-track transitions; pushed later this morning).
+- **Check:** the log says "reusing saved feature frames" (if it says "do not match", stop and report); SASRec is
+  loaded, not retrained; the `rank export (for blend): …` line; the VERDICT (compares with FINAL too).
+- Report as `run_reports/2026-11-29_final_b_mac_m4pro.md` (command, Val-B table, NDCG / Recall, VERDICT, export
+  path, time, peak RSS).
+
+### MORNING — blend with the MacBook Air's final model (~10 min, after FINAL B and the Air's FINAL)
+
+Every level-5 run now also writes `outputs/exports/ranks_<preset><tag>_<time>.parquet` (its best 300 tracks per
+playlist; the path is printed as `rank export (for blend): …`). The Air sends its best export file (AirDrop) to
+this Mac, into `outputs/exports/`. Then:
+
+```bash
+caffeinate -i python -m deezer_apc blend --config configs/mac_m4pro.yaml \
+  --inputs outputs/exports/ranks_mac_m4pro_final_<time of the better of FINAL / FINAL B>.parquet \
+           outputs/exports/ranks_mac_air_r25k_<time>.parquet
+```
+
+- **What it does:** merges the two rankings per (playlist, track) and tries the weights 0 / 0.25 / 0.5 / 0.75 / 1
+  per file on the Val-A playlists neither model trained on (100 % one file is allowed, so the blend can only fall
+  back to the better model), measures on Val-B and writes `submission_7`.
+- **Check:** each input's `Val-B … on its machine, … recomputed here` (must agree within 0.002, otherwise stop and
+  report); the weights; the Val-B table (each input + `blend`); the **VERDICT** line (compared with both inputs and
+  everything earlier on this Mac).
+- **Report** as `run_reports/2026-11-29_blend_mac_m4pro.md`: the command, the weights, the Val-B table, NDCG / Recall
+  of the blend, the verdict, the submission line.
+- Pick the Pro input from the run whose VERDICT was NEW BEST (FINAL or FINAL B). If neither was, there is no export of
+  the 0.1951 run (it ran before exports existed): run `run --level 5 --config configs/mac_m4pro.yaml` once more
+  (~50 min, frames and SASRec reused) to get one, or blend only if time allows.
 
 ### Level 6 — not needed on the M4 Pro any more
 

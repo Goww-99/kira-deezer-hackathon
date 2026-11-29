@@ -36,6 +36,7 @@ FORMAT_VERSION = 3
 DATASET_DIR = "dataset"
 SPLIT_DIR = "validation"
 MANIFEST = "manifest.json"
+META_KEY = b"deezer_apc"
 
 
 def save_json(obj: Any, path: str | Path) -> None:
@@ -67,6 +68,28 @@ def save_frame(frame: pd.DataFrame, path: str | Path) -> None:
 def load_frame(path: str | Path) -> pd.DataFrame:
     """Read a parquet file written by :func:`save_frame`."""
     return pd.read_parquet(path)
+
+
+def save_frame_with_meta(frame: pd.DataFrame, meta: dict[str, Any], path: str | Path) -> None:
+    """Write a DataFrame to zstd parquet with a JSON dict in the file metadata (key ``deezer_apc``)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table = pa.Table.from_pandas(frame, preserve_index=False)
+    extra = {META_KEY: json.dumps(meta).encode("utf-8")}
+    table = table.replace_schema_metadata({**(table.schema.metadata or {}), **extra})
+    pq.write_table(table, path, compression="zstd")
+
+
+def load_frame_with_meta(path: str | Path) -> tuple[pd.DataFrame, dict[str, Any] | None]:
+    """Read a file written by :func:`save_frame_with_meta`: ``(frame, meta)``; ``meta`` is None if absent."""
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(path)
+    raw = (table.schema.metadata or {}).get(META_KEY)
+    return table.to_pandas(), (json.loads(raw) if raw is not None else None)
 
 
 def save_arrays(arrays: dict[str, np.ndarray], path: str | Path) -> None:

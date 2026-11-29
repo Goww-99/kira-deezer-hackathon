@@ -61,6 +61,10 @@ def build_parser() -> argparse.ArgumentParser:
     ev = with_config(sub.add_parser("evaluate", help="score predictions on the validation split"))
     ev.add_argument("--official", metavar="CSV", help="compare with the official evaluator")
     with_config(sub.add_parser("audio-study", help="audio projection + int8 study (reads audio only)"))
+    blend = with_config(sub.add_parser("blend", help="rank-average exported level-5 rankers -> submission_7"))
+    blend.add_argument(
+        "--inputs", nargs="+", required=True, help="two or more outputs/exports/ranks_*.parquet"
+    )
     sub.add_parser("show-config", help="print the merged settings").add_argument("--config", required=True)
     return parser
 
@@ -111,6 +115,11 @@ def _dispatch(args: argparse.Namespace, settings: Settings) -> int:
         return 0
     if args.command == "run" and args.level in (3, 4, 5):
         print({3: run_level3, 4: run_level4, 5: run_level5}[args.level](settings).text)
+        return 0
+    if args.command == "blend":
+        from deezer_apc.pipelines.blend_exports import run_blend
+
+        print(run_blend(settings, args.inputs).text)
         return 0
     if args.command == "audio-study":
         from deezer_apc.pipelines.audio_study import run_audio_study

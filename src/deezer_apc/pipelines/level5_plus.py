@@ -61,11 +61,12 @@ from deezer_apc.features.pair_features import add_pair_features
 from deezer_apc.features.ranker_features import add_features, feature_columns
 from deezer_apc.logging_utils import get_logger, timed
 from deezer_apc.pipelines import ranker_common as rc
+from deezer_apc.pipelines.blend_exports import export_ranks
 from deezer_apc.pipelines.blend_level import resources_of
 from deezer_apc.pipelines.common import FrozenSplit, fill_order, format_split_table, get_split
 from deezer_apc.pipelines.level3_ranker import write_ranked
 from deezer_apc.ranking import lgbm
-from deezer_apc.ranking.sampling import sample_training_rows
+from deezer_apc.ranking.sampling import HARD_NEG, sample_training_rows, without_hard_negatives
 from deezer_apc.submission.writer import SubmissionCheck
 from deezer_apc.validation.split import build_split, train_fingerprint
 
@@ -140,13 +141,18 @@ def run_level5(settings: Settings) -> Level5Result:
             sasrec.add(art.train_rows, ranker_split.queries)
         features = [*features, *SASREC_COLUMNS]
     holdout = val_a_halves(frozen.split, settings.seed)[1]
-    stop = sample_training_rows(
-        art.val_frame[(art.val_frame[PART] == "A").to_numpy()], settings.ranking.max_neg, settings.seed + 1
-    )
+    stop = stop_rows(settings, art.val_frame)
+    train_rows = ranker_rows(settings, art.train_rows)
+    if settings.ranking.use_hard_neg and HARD_NEG not in art.train_rows:
+        log.warning(
+            "ranking.use_hard_neg: these frames have no hard negatives (build with plus.hard_neg > 0)"
+        )
     with timed(log, "train rankers"):
-        models = rc.train_models(settings, art.train_rows, stop, features)
+        models = rc.train_models(settings, train_rows, stop, features)
     fallback = fill_order(art.pop_val, dataset.catalog)
-    reports, choice = rc.assess(settings, art.val_frame, frozen.split, holdout, models, features, fallback)
+    reports, choice, b_rows = rc.assess_rows(
+        settings, art.val_frame, frozen.split, holdout, models, features, fallback
+    )
     importance = lgbm.importance(models.lgbm[0], features, settings.ranking.importance_top)
     chosen = max(reports, key=lambda k: reports[k].score)
     previous = previous_best(settings.output.experiments_csv, settings.profile, frozen.split_id, (LEVEL, 6))
@@ -162,6 +168,11 @@ def run_level5(settings: Settings) -> Level5Result:
     )
     cache.save_text(lgbm.model_text(models.lgbm[0]), level5_dir(settings) / "lgbm.txt")
     recall = pd.DataFrame(art.meta["recall"])
+    h_rows = art.val_frame[art.val_frame[PLAYLIST_ID].isin(holdout).to_numpy()].copy()
+    rc.score(h_rows, models, features)
+    val_rows = pd.concat([h_rows, b_rows], ignore_index=True)
+    val_column = rc.apply_choice(val_rows, chosen, choice)
+    del h_rows, b_rows
     n_train = len(art.train_rows)
     del art.val_frame, art.train_rows
     gc.collect()
@@ -172,6 +183,16 @@ def run_level5(settings: Settings) -> Level5Result:
         rc.score(test_frame, models, features)
         column = rc.apply_choice(test_frame, chosen, choice)
         check = write_ranked(settings, test_frame, column, dataset, art.pop_full, LEVEL)
+        exported = export_ranks(
+            settings,
+            frozen.split_id,
+            val_rows,
+            test_frame,
+            val_column,
+            dataset.catalog.song_ids,
+            holdout,
+            reports[chosen].score,
+        )
     verdict = champion_verdict(
         reports[chosen].score, previous, settings.output.champion_margin, str(check.path)
     )
@@ -189,10 +210,25 @@ def run_level5(settings: Settings) -> Level5Result:
             f"submission: {check.path} | {check.rows:,} rows | {check.evaluated_playlists:,} evaluated + "
             f"{check.control_playlists:,} control playlists",
             *(["model zoo:\n" + "\n".join(zoo)] if zoo else []),
+            f"rank export (for `blend`): {exported}",
             verdict,
         ]
     )
     return Level5Result(reports, chosen, importance, recall, check, frozen.split_id, text)
+
+
+def ranker_rows(settings: Settings, train_rows: pd.DataFrame) -> pd.DataFrame:
+    """Training rows for this run: the flagged hard negatives only with ``ranking.use_hard_neg``."""
+    if settings.ranking.use_hard_neg:
+        return train_rows
+    return without_hard_negatives(train_rows)
+
+
+def stop_rows(settings: Settings, val_frame: pd.DataFrame) -> pd.DataFrame:
+    """Early-stopping rows sampled from Val-A, with hard negatives when the training rows have them."""
+    hard = settings.plus.hard_neg if settings.ranking.use_hard_neg else 0
+    a_rows = val_frame[(val_frame[PART] == "A").to_numpy()]
+    return sample_training_rows(a_rows, settings.ranking.max_neg, settings.seed + 1, hard)
 
 
 def level5_dir(settings: Settings):
@@ -273,7 +309,11 @@ def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) 
 def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit) -> dict:
     """What the saved feature frames depend on (ranker settings other than ``max_neg`` are excluded)."""
     s = settings.to_dict()
-    plus = {k: v for k, v in s["plus"].items() if k not in ("use_catboost", "tag", "sasrec_features")}
+    plus = {
+        k: v
+        for k, v in s["plus"].items()
+        if k not in ("use_catboost", "tag", "sasrec_features") and not (k == "hard_neg" and v == 0)
+    }
     return {
         "format": ARTIFACTS_FORMAT,
         "split_id": frozen.split_id,
@@ -411,7 +451,11 @@ def _ranker_rows(settings, dataset, split: ValidationSplit, ctx, gens, names, we
         )
         frame = apply_blend(add_zscores(pool.frame, names), weights)
         _features(settings, dataset, frame, part.queries, ctx, names)
-        parts.append(sample_training_rows(frame, settings.ranking.max_neg, settings.seed + start))
+        parts.append(
+            sample_training_rows(
+                frame, settings.ranking.max_neg, settings.seed + start, settings.plus.hard_neg
+            )
+        )
         log.info(
             "  ranker split: %s/%s playlists, %s sampled rows so far",
             f"{start + len(part):,}",

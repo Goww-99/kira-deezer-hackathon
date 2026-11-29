@@ -198,3 +198,24 @@ def test_fixed_choice_pins_a_scenario() -> None:
     assert scenario_choice(reports)["title_only"] == "CatBoost"
     pinned = scenario_choice(reports, {"title_only": "blend", "first5": "missing label"})
     assert pinned["title_only"] == "blend" and pinned["first5"] == "CatBoost"
+
+
+def test_hard_negatives_are_flagged_top_blend_extras() -> None:
+    from deezer_apc.ranking.sampling import HARD_NEG, sample_training_rows, without_hard_negatives
+
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame({"playlist_id": np.repeat(["a", "b"], 50), "blend": rng.random(100)})
+    frame["label"] = 0
+    frame.loc[[0, 60], "label"] = 1
+    plain = sample_training_rows(frame, 5, seed=1)
+    rows = sample_training_rows(frame, 5, seed=1, hard_neg=3)
+    assert HARD_NEG not in plain and len(rows) == len(plain) + 6
+    assert without_hard_negatives(rows).drop(columns=HARD_NEG).equals(plain)  # same random rows
+    for pid in ("a", "b"):
+        part = rows[rows.playlist_id == pid]
+        hard = part[part[HARD_NEG] == 1]
+        rest = frame[(frame.playlist_id == pid) & (frame.label == 0)]
+        rest = rest[~rest.blend.isin(part[part[HARD_NEG] == 0].blend)]
+        assert sorted(hard.blend) == sorted(rest.blend.nlargest(3))  # the best-scored remaining negatives
+        assert (hard.label == 0).all()
+    assert (rows.playlist_id.to_numpy()[:-1] <= rows.playlist_id.to_numpy()[1:]).all()  # still grouped

@@ -88,6 +88,7 @@ plus:                          # level 5 ("level 3+"): run --level 5
   use_catboost: false          # CatBoost on millions of rows is slow on CPU
   sasrec_features: false       # add SASRec scores (s_sasrec, c_sasrec) to the saved level-5 frames
   tag: ""                      # saves to level5<tag>/ (e.g. _final) so variants do not overwrite each other
+  hard_neg: 0                  # extra high-blend negatives saved per ranker playlist (flagged; see use_hard_neg)
 
 ranking:                       # level 3: trained on Val-A, early-stopped on a slice of Val-A, measured on Val-B
   max_neg: 150                 # random negatives per playlist for ranker training (all positives kept)
@@ -110,6 +111,7 @@ ranking:                       # level 3: trained on Val-A, early-stopped on a s
   catboost_bag: 1              # CatBoost models (seeds) averaged into p_cat
   zoo: []                      # extra ranker variants (ranking.* overrides), e.g. [{catboost_loss: QuerySoftMax}]
   fixed_choice: {}             # per-scenario choice pinned for some scenarios, e.g. {title_only: blend}
+  use_hard_neg: false          # train on the flagged hard negatives too (needs frames built with plus.hard_neg)
   importance_top: 25           # features listed in the importance report
   lgbm_bag: 1                  # LightGBM models with different seeds, averaged
   per_scenario: false          # pick the best model per scenario on held-out Val-A playlists
@@ -143,6 +145,8 @@ study:                         # python -m deezer_apc audio-study (reads audio o
 
 output:
   champion_margin: 0.001       # a run is a NEW BEST only if it beats the previous best Val-B by this
+  export_top: 300              # level 5 exports its best 300 tracks per playlist (outputs/exports/) for `blend`
+  blend_grid: [0.0, 0.25, 0.5, 0.75, 1.0]   # `blend`: weights tried per input file
   dir: outputs
   submissions_dir: outputs/submissions
   experiments_csv: outputs/experiments.csv
