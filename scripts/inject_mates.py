@@ -32,6 +32,7 @@ import pandas as pd
 from deezer_apc.candidates.blend import top_items
 from deezer_apc.config import load_settings
 from deezer_apc.data.loader import load_dataset
+from deezer_apc.domain.scenarios import is_ordered
 from deezer_apc.domain.types import ITEM, N_RECOMMENDATIONS, PLAYLIST_ID, Playlists
 from deezer_apc.evaluation.reports import compare_reports, format_report
 from deezer_apc.pipelines.blend_exports import _evaluate, _load
@@ -44,6 +45,7 @@ P_GRID = (0, 2, 5, 10)
 PROTECT = (300, 50, 20)  # export ranks never treated as candidates (300 = inject only; < 300 = also promote)
 KEY_BASE = 10**8  # (playlist code, item) -> one int64 key (catalogue < 1e8 tracks)
 KEEP_PER_PLAYLIST = 60
+LAST_GRIDS = ((1, 2, 3), (3, 5, 8, 12, 20), (0, 2, 5, 10, 20))  # album_last<L>: m counted in the last L seeds
 EXPORT_TOP = 300
 EVAL_TOP = 70  # export rows kept for scoring (insertions push at most 2 x max(N) rows down)
 NONE = (0, 0, 0)  # "no injection"
@@ -65,16 +67,30 @@ class Groups:
 
 
 def mates(
-    queries: Playlists, ids: np.ndarray, exported: dict, groups: Groups, pop: np.ndarray, cap: int
+    queries: Playlists,
+    ids: np.ndarray,
+    exported: dict,
+    groups: Groups,
+    pop: np.ndarray,
+    cap: int,
+    last: int | None = None,
 ) -> pd.DataFrame:
-    """Candidate mates per playlist: ``playlist_id, item, c`` (seeds in the group), best first, ``cap``."""
+    """Candidate mates per playlist: ``playlist_id, item, c`` (seeds in the group), best first, ``cap``.
+
+    With ``last``, ``c`` counts only the last ``last`` seeds, and only ordered scenarios get candidates.
+    """
     qpos = pd.Index(np.asarray(queries.ids).astype(str)).get_indexer(ids.astype(str))
     out_pid, out_item, out_c = [], [], []
     for pid, q in zip(ids, qpos, strict=True):
         if q < 0:
             continue
         seeds = np.unique(queries.tracks(q))
-        g = groups.codes[seeds]
+        counted = seeds
+        if last is not None:
+            if queries.scenarios is None or not is_ordered(queries.scenarios[q]):
+                continue
+            counted = queries.tracks(q)[-last:]
+        g = groups.codes[counted]
         g = g[g >= 0]
         if not len(g):
             continue
@@ -185,10 +201,10 @@ def diagnostic(split, exp_val: pd.DataFrame, groups: dict[str, Groups]) -> str:
     )
 
 
-def grid(base, cands, split, fallback, scen_of):
+def grid(base, cands, split, fallback, scen_of, grids=(M_GRID, N_GRID, P_GRID)):
     """Global best rule and per-scenario best rules (each scored on Val-A)."""
     results = {NONE: _evaluate(base, "s", split, fallback)}
-    for rule in itertools.product(M_GRID, N_GRID, P_GRID):
+    for rule in itertools.product(*grids):
         results[rule] = _evaluate(inject(base, cands, rule), "s", split, fallback)
     best = max(results, key=lambda r: results[r].score)
     per = {}
@@ -205,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--input", required=True)
     p.add_argument("--sources", default="album")
     p.add_argument("--beat", type=float, default=None, help="Val-B of the current best (printed delta)")
+    p.add_argument("--fixed", action="append", default=[], help="source=m,N,P: use this rule, no grid")
     p.add_argument("--set", dest="overrides", action="append", default=[])
     a = p.parse_args(argv)
     start = time.perf_counter()
@@ -220,8 +237,15 @@ def main(argv: list[str] | None = None) -> int:
     src = _load(Path(a.input), dataset, frozen, val_b, fallback, set())
     print(f"input {src.name}: Val-B {src.val_b:.4f} on its machine, {src.report.score:.4f} here", flush=True)
     sources = [s.strip() for s in a.sources.split(",") if s.strip()]
-    codes = {"album": cat.album, "artist": cat.artist}
-    g_val = {s: Groups(codes[s], pop_val) for s in sources}
+    fixed = {f.split("=")[0]: tuple(int(x) for x in f.split("=")[1].split(",")) for f in a.fixed}
+
+    def group_codes(source: str) -> np.ndarray:
+        return cat.artist if source == "artist" else cat.album
+
+    def last_of(source: str) -> int | None:
+        return int(source[len("album_last") :]) if source.startswith("album_last") else None
+
+    g_val = {s: Groups(group_codes(s), pop_val) for s in sources}
 
     choice = set(src.choice_ids)
     keep_ids = choice | set(val_b.queries.ids.astype(str))
@@ -242,15 +266,27 @@ def main(argv: list[str] | None = None) -> int:
     for s in sources:
         a_base = base[base[PLAYLIST_ID].astype(str).isin(choice)]
         tried = []
-        for protect in PROTECT:
-            cands = mates(split.queries, ids, protected(val, protect), g_val[s], pop_val, KEEP_PER_PLAYLIST)
+        for protect in (EXPORT_TOP,) if (s in fixed or last_of(s)) else PROTECT:
+            cands = mates(
+                split.queries, ids, protected(val, protect), g_val[s], pop_val, KEEP_PER_PLAYLIST, last_of(s)
+            )
             cands = add_key(cands, all_ids)
             for prev in chosen.values():  # never inject a track twice
                 cands = cands[~np.isin(cands["key"].to_numpy(), prev["picked"]["key"].to_numpy())].copy()
                 cands["j"] = cands.groupby(PLAYLIST_ID, sort=False).cumcount()
             a_cands = cands[cands[PLAYLIST_ID].astype(str).isin(choice)]
             t0 = time.perf_counter()
-            best, per, results = grid(a_base, a_cands, choice_split, fallback, scen_of)
+            if s in fixed:
+                rule = fixed[s]
+                r_none = _evaluate(a_base, "s", choice_split, fallback)
+                results = {
+                    NONE: r_none,
+                    rule: _evaluate(inject(a_base, a_cands, rule), "s", choice_split, fallback),
+                }
+                best, per = rule, {str(k): rule for k in r_none.per_scenario.index}
+            else:
+                grids = LAST_GRIDS if last_of(s) else (M_GRID, N_GRID, P_GRID)
+                best, per, results = grid(a_base, a_cands, choice_split, fallback, scen_of, grids)
             print(
                 f"\n{s} protect<{protect}: {len(cands):,} candidate mates; Val-A base "
                 f"{results[NONE].score:.4f} -> global {best} (m, N, P) {results[best].score:.4f}; "
@@ -269,7 +305,8 @@ def main(argv: list[str] | None = None) -> int:
             "per scenario": _evaluate(b_per, "s", val_b, fallback),
         }
         print(f"Val-B after {s}:\n" + compare_reports(reports))
-        mode = "per scenario" if reports["per scenario"].score > reports["global"].score else "global"
+        better = reports["per scenario"].score > reports["global"].score
+        mode = "per scenario" if better and s not in fixed else "global"
         if reports[mode].score <= reports["before"].score:
             print(f"  {s}: no Val-B gain -> not used")
             continue
@@ -312,7 +349,15 @@ def main(argv: list[str] | None = None) -> int:
     done = np.zeros(0, np.int64)
     for s, rule in chosen.items():
         prot = protected(test, rule["protect"])
-        cands = mates(dataset.test, t_ids, prot, Groups(codes[s], pop_full), pop_full, KEEP_PER_PLAYLIST)
+        cands = mates(
+            dataset.test,
+            t_ids,
+            prot,
+            Groups(group_codes(s), pop_full),
+            pop_full,
+            KEEP_PER_PLAYLIST,
+            last_of(s),
+        )
         cands = add_key(cands, all_ids)
         cands = cands[~np.isin(cands["key"].to_numpy(), done)].copy()
         cands["j"] = cands.groupby(PLAYLIST_ID, sort=False).cumcount()
