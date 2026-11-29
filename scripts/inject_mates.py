@@ -38,10 +38,12 @@ from deezer_apc.pipelines.blend_exports import _evaluate, _load
 from deezer_apc.pipelines.common import fill_order, get_split, training_without
 from deezer_apc.submission.writer import fill_predictions, write_submission
 
-M_GRID = (1, 2, 3, 5)
-N_GRID = (1, 2, 3, 5, 8, 12)
-P_GRID = (5, 15, 25, 35, 45)
-KEEP_PER_PLAYLIST = 20
+M_GRID = (2, 3, 4, 5, 8)
+N_GRID = (8, 12, 20, 30, 50)
+P_GRID = (0, 2, 5, 10)
+PROTECT = (300, 50, 20)  # export ranks never treated as candidates (300 = inject only; < 300 = also promote)
+KEY_BASE = 10**8  # (playlist code, item) -> one int64 key (catalogue < 1e8 tracks)
+KEEP_PER_PLAYLIST = 60
 EXPORT_TOP = 300
 EVAL_TOP = 70  # export rows kept for scoring (insertions push at most 2 x max(N) rows down)
 NONE = (0, 0, 0)  # "no injection"
@@ -112,7 +114,22 @@ def inject(base: pd.DataFrame, cands: pd.DataFrame, rule: tuple[int, int, int], 
         add = _pick(cands, rule)
     if not len(add):
         return base
+    if "key" in base and "key" in add:  # a promoted track replaces its own export row
+        base = base[~np.isin(base["key"].to_numpy(), add["key"].to_numpy())]
+        return pd.concat([base, add[[PLAYLIST_ID, ITEM, "s", "key"]]], ignore_index=True)
     return pd.concat([base, add[[PLAYLIST_ID, ITEM, "s"]]], ignore_index=True)
+
+
+def add_key(frame: pd.DataFrame, index: pd.Index) -> pd.DataFrame:
+    """Add ``key`` = playlist code * KEY_BASE + item (``index`` = all playlist ids as str)."""
+    codes = index.get_indexer(frame[PLAYLIST_ID].astype(str).to_numpy()).astype(np.int64)
+    return frame.assign(key=codes * KEY_BASE + frame[ITEM].to_numpy().astype(np.int64))
+
+
+def protected(export: pd.DataFrame, top: int) -> dict:
+    """{playlist_id: items at export rank < ``top``} (never candidates)."""
+    rows = export[export["rank"] < top]
+    return {pid: g[ITEM].to_numpy() for pid, g in rows.groupby(PLAYLIST_ID)}
 
 
 def _pick(cands: pd.DataFrame, rule: tuple[int, int, int]) -> pd.DataFrame:
@@ -186,7 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--config", required=True)
     p.add_argument("--input", required=True)
-    p.add_argument("--sources", default="album,artist")
+    p.add_argument("--sources", default="album")
+    p.add_argument("--beat", type=float, default=None, help="Val-B of the current best (printed delta)")
     p.add_argument("--set", dest="overrides", action="append", default=[])
     a = p.parse_args(argv)
     start = time.perf_counter()
@@ -210,33 +228,39 @@ def main(argv: list[str] | None = None) -> int:
     val = src.val[src.val[PLAYLIST_ID].astype(str).isin(keep_ids)]
     print(diagnostic(split, val, g_val), flush=True)
 
-    exported = {pid: g[ITEM].to_numpy() for pid, g in val.groupby(PLAYLIST_ID)}
+    all_ids = pd.Index(np.concatenate([split.queries.ids, dataset.test.ids]).astype(str))
     base = val[val["rank"] < EVAL_TOP].assign(s=lambda d: -d["rank"].astype(np.float64))[
         [PLAYLIST_ID, ITEM, "s"]
     ]
-    ids = np.array(sorted(exported), dtype=object)
+    base = add_key(base, all_ids)
+    ids = np.array(sorted(val[PLAYLIST_ID].unique()), dtype=object)
     scen_of = dict(
         zip(np.asarray(split.queries.ids).astype(str), map(str, split.queries.scenarios), strict=True)
     )
     choice_split = split.select(pd.Index(split.queries.ids.astype(str)).isin(choice))
     chosen = {}
     for s in sources:
-        cands = mates(split.queries, ids, exported, g_val[s], pop_val, KEEP_PER_PLAYLIST)
-        for prev in chosen.values():  # never inject a track twice
-            cands = cands.merge(prev["picked"][[PLAYLIST_ID, ITEM]], how="left", indicator=True)
-            cands = cands[cands["_merge"] == "left_only"].drop(columns="_merge")
-            cands["j"] = cands.groupby(PLAYLIST_ID, sort=False).cumcount()
         a_base = base[base[PLAYLIST_ID].astype(str).isin(choice)]
-        a_cands = cands[cands[PLAYLIST_ID].astype(str).isin(choice)]
-        t0 = time.perf_counter()
-        best, per, results = grid(a_base, a_cands, choice_split, fallback, scen_of)
-        print(
-            f"\n{s}: {len(cands):,} candidate mates; Val-A base {results[NONE].score:.4f} -> "
-            f"global {best} (m, N, P) {results[best].score:.4f}; per scenario {per} "
-            f"({time.perf_counter() - t0:.0f}s)"
-        )
-        top5 = sorted(results.items(), key=lambda kv: -kv[1].score)[:5]
-        print("  top-5 global rules on Val-A: " + ", ".join(f"{r} {v.score:.4f}" for r, v in top5))
+        tried = []
+        for protect in PROTECT:
+            cands = mates(split.queries, ids, protected(val, protect), g_val[s], pop_val, KEEP_PER_PLAYLIST)
+            cands = add_key(cands, all_ids)
+            for prev in chosen.values():  # never inject a track twice
+                cands = cands[~np.isin(cands["key"].to_numpy(), prev["picked"]["key"].to_numpy())].copy()
+                cands["j"] = cands.groupby(PLAYLIST_ID, sort=False).cumcount()
+            a_cands = cands[cands[PLAYLIST_ID].astype(str).isin(choice)]
+            t0 = time.perf_counter()
+            best, per, results = grid(a_base, a_cands, choice_split, fallback, scen_of)
+            print(
+                f"\n{s} protect<{protect}: {len(cands):,} candidate mates; Val-A base "
+                f"{results[NONE].score:.4f} -> global {best} (m, N, P) {results[best].score:.4f}; "
+                f"per scenario {per} ({time.perf_counter() - t0:.0f}s)"
+            )
+            top5 = sorted(results.items(), key=lambda kv: -kv[1].score)[:5]
+            print("  top-5 global rules on Val-A: " + ", ".join(f"{r} {v.score:.4f}" for r, v in top5))
+            tried.append((results[best].score, protect, cands, best, per))
+        _, protect, cands, best, per = max(tried, key=lambda t: t[0])
+        print(f"{s}: chosen on Val-A protect<{protect}, rule {best}")
         b_glob = inject(base, cands, best)
         b_per = inject(base, cands, best, scen_of, per)
         reports = {
@@ -254,14 +278,21 @@ def main(argv: list[str] | None = None) -> int:
             if mode == "global"
             else inject(cands.iloc[:0].assign(s=0.0), cands, best, scen_of, per)
         )
-        chosen[s] = {"rule": best, "per": per if mode == "per scenario" else None, "picked": picked}
+        chosen[s] = {
+            "rule": best,
+            "per": per if mode == "per scenario" else None,
+            "picked": picked,
+            "protect": protect,
+        }
         base = b_per if mode == "per scenario" else b_glob
 
     final = _evaluate(base, "s", val_b, fallback)
     print("\n" + format_report(final, "Injection on Val-B"))
     gain = final.score - src.report.score
     margin = settings.output.champion_margin
-    print(f"rules used: { {k: (v['rule'], v['per']) for k, v in chosen.items()} }")
+    print(f"rules used: { {k: (v['rule'], v['per'], v['protect']) for k, v in chosen.items()} }")
+    if a.beat is not None:
+        print(f"vs current best {a.beat:.4f}: {final.score - a.beat:+.4f}")
     if gain < margin or not chosen:
         print(
             f"\nVERDICT: NOT better ({gain:+.4f} on Val-B; margin {margin}) -> keep the export's submission"
@@ -270,31 +301,30 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     test = src.test
-    t_exported = {pid: g[ITEM].to_numpy() for pid, g in test.groupby(PLAYLIST_ID)}
     t_base = test[test["rank"] < EVAL_TOP].assign(s=lambda d: -d["rank"].astype(np.float64))[
         [PLAYLIST_ID, ITEM, "s"]
     ]
-    t_ids = np.array(sorted(t_exported), dtype=object)
+    t_base = add_key(t_base, all_ids)
+    t_ids = np.array(sorted(test[PLAYLIST_ID].unique()), dtype=object)
     t_scen = dict(
         zip(np.asarray(dataset.test.ids).astype(str), map(str, dataset.test.scenarios), strict=True)
     )
-    done = None
+    done = np.zeros(0, np.int64)
     for s, rule in chosen.items():
-        cands = mates(
-            dataset.test, t_ids, t_exported, Groups(codes[s], pop_full), pop_full, KEEP_PER_PLAYLIST
-        )
-        if done is not None:
-            cands = cands.merge(done, how="left", indicator=True)
-            cands = cands[cands["_merge"] == "left_only"].drop(columns="_merge")
-        before = len(t_base)
-        t_base = (
-            inject(t_base, cands, rule["rule"], t_scen, rule["per"])
+        prot = protected(test, rule["protect"])
+        cands = mates(dataset.test, t_ids, prot, Groups(codes[s], pop_full), pop_full, KEEP_PER_PLAYLIST)
+        cands = add_key(cands, all_ids)
+        cands = cands[~np.isin(cands["key"].to_numpy(), done)].copy()
+        cands["j"] = cands.groupby(PLAYLIST_ID, sort=False).cumcount()
+        picked = (
+            inject(cands.iloc[:0].assign(s=0.0), cands, rule["rule"], t_scen, rule["per"])
             if rule["per"]
-            else inject(t_base, cands, rule["rule"])
+            else _pick(cands, rule["rule"])
         )
-        added = t_base.iloc[before:][[PLAYLIST_ID, ITEM]]
-        done = added if done is None else pd.concat([done, added], ignore_index=True)
-        print(f"test: {s} injected {len(added):,} tracks")
+        t_base = t_base[~np.isin(t_base["key"].to_numpy(), picked["key"].to_numpy())]
+        t_base = pd.concat([t_base, picked[[PLAYLIST_ID, ITEM, "s", "key"]]], ignore_index=True)
+        done = np.concatenate([done, picked["key"].to_numpy()])
+        print(f"test: {s} injected / promoted {len(picked):,} tracks")
     top = top_items(t_base, "s", dataset.test.ids, N_RECOMMENDATIONS)
     preds = fill_predictions(top, dataset.test, fill_order(pop_full, cat))
     out = Path(settings.output.submissions_dir) / f"submission_inject_{time.strftime('%Y%m%d-%H%M%S')}.csv"
