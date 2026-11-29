@@ -47,3 +47,18 @@ No retraining: ~10-25 min.
 
 Upload a `submission_rerank_*.csv` only if its Val-B is **>= 0.1987**; if both Macs pass, the higher one.
 Otherwise keep `submission_final_b.csv` selected. Never select a file that was not checked on Val-B.
+
+## UPDATE 09:35 — album injection (new candidates) is the first real gain
+
+| Experiment | Machine | Val-B | vs FINAL B | Public | Report |
+|---|---|---|---|---|---|
+| **album injection v1** (`inject_mates.py`, rule m=3 N=12 P=5) | Air | **0.1997** | **+0.0020** (Val-A +0.0036) | 0.197 (NDCG 0.238 / R 0.167) | `2026-11-29_air_inject.md` |
+| blend FINAL B + D + C-light | Pro | 0.1980 | +0.0003 | — | `2026-11-29_blend_mac_m4pro.md` |
+
+`album_check.py` (Pro, `2026-11-29_pro_album_check.md`): album concentration of the seeds is the same in test and
+validation (within ~0.03 per scenario); the rule injects ~25% fewer tracks per test playlist (the test export already
+holds more album-mates). Expected test gain ~+0.0015; the flat public score is within the noise of the public subset.
+
+**DECISION:** select `submission_inject_20261129-090824.csv` (v1) for the final ranking. Replace it with the v2
+submission only if v2's "vs current best 0.1997" is >= +0.0005. Blends of the rankers (incl. FINAL E) stay out:
+every one so far is within +0.0003.
