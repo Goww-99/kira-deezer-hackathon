@@ -62,3 +62,11 @@ holds more album-mates). Expected test gain ~+0.0015; the flat public score is w
 **DECISION:** select `submission_inject_20261129-090824.csv` (v1) for the final ranking. Replace it with the v2
 submission only if v2's "vs current best 0.1997" is >= +0.0005. Blends of the rankers (incl. FINAL E) stay out:
 every one so far is within +0.0003.
+
+## UPDATE 09:40 — album injection v2: +0.0004 over v1 -> keep v1
+
+v2 (`2026-11-29_air_inject_v2.md`): rule m=4, N=50, P=0 (no promotion: protect<300 best on Val-A), Val-A 0.2048,
+**Val-B 0.2001 (+0.0004 vs v1 0.1997)**, 2,232 test tracks injected (v1: 4,197). Below the +0.0005 rule, its Val-A
+is inflated by choosing among ~300 rules, it injects at the very top (position 0), and title_25rand is lower than v1.
+
+**FINAL PICK: `submission_inject_20261129-090824.csv` (v1, Val-B 0.1997).** No more experiments.
