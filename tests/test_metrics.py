@@ -125,3 +125,25 @@ def test_rejects_playlist_without_hidden_tracks() -> None:
     split = make_split([[]], [[]])
     with pytest.raises(ValueError):
         playlist_metrics(np.zeros((1, 50), int), split.hidden_offsets, split.hidden_items)
+
+
+def test_recall_at_k_matches_evaluate_frame_and_grows_with_k() -> None:
+    from deezer_apc.evaluation.metrics import recall_at_k
+
+    rng = np.random.default_rng(3)
+    split = make_split(
+        [[] for _ in range(6)], [rng.choice(300, 30, replace=False).tolist() for _ in range(6)]
+    )
+    rows = []
+    for i in range(6):
+        cand = rng.choice(300, 150, replace=False)
+        hidden = set(split.hidden(i).tolist())
+        rows += [(f"p{i}", c, s, int(c in hidden)) for c, s in zip(cand, rng.random(150), strict=True)]
+    frame = pd.DataFrame(rows, columns=["playlist_id", "item", "s", "label"])
+    table = recall_at_k(frame, "s", split, (50, 100))
+    overall = table.loc["overall"]
+    assert overall["R@50"] == pytest.approx(evaluate_frame(frame, "s", split).recall)
+    assert overall["R@50"] <= overall["R@100"] <= overall["pool"]
+    assert overall["pool"] == pytest.approx(
+        np.mean([frame[frame.playlist_id == f"p{i}"].label.sum() / 30 for i in range(6)])
+    )

@@ -62,6 +62,50 @@ def git_commit(cwd: str | Path | None = None) -> tuple[str, bool]:
     return commit, bool(status.strip())
 
 
+def previous_best(path: str | Path, profile: str, split_id: str, levels: tuple[int, ...]) -> dict | None:
+    """Best earlier run of ``levels`` for this profile and split in the experiment log (tuning rows ignored).
+
+    Returns ``{score, level, experiment, timestamp}``, or ``None`` if there is none.
+    """
+    path = Path(path)
+    if not path.exists():
+        return None
+    log_rows = pd.read_csv(path, dtype=str)
+    if log_rows.empty or "score" not in log_rows:
+        return None
+    rows = log_rows[
+        log_rows["level"].isin([str(v) for v in levels])
+        & (log_rows["profile"] == profile)
+        & (log_rows["split_id"] == split_id)
+        & ~log_rows["experiment"].fillna("").str.startswith("tune")
+    ].copy()
+    if rows.empty:
+        return None
+    rows["score"] = rows["score"].astype(float)
+    best = rows.loc[rows["score"].idxmax()]
+    return {
+        k: (float(best[k]) if k == "score" else str(best[k]))
+        for k in ("score", "level", "experiment", "timestamp")
+    }
+
+
+def champion_verdict(score: float, previous: dict | None, margin: float, submission: str) -> str:
+    """One line: is this run a new best (by more than ``margin``) or should the previous file be kept?"""
+    if previous is None:
+        return f"VERDICT: first run of its kind (Val-B {score:.4f}) -> {submission}"
+    delta = score - previous["score"]
+    old = f"level {previous['level']} {previous['experiment']} of {previous['timestamp']}"
+    if delta > margin:
+        return (
+            f"VERDICT: NEW BEST {score:.4f} (+{delta:.4f} vs {previous['score']:.4f}, {old}) "
+            f"-> submit {submission}"
+        )
+    return (
+        f"VERDICT: NOT better ({score:.4f} vs {previous['score']:.4f}, {delta:+.4f}; margin {margin}) "
+        f"-> keep the submission of {old}"
+    )
+
+
 def log_experiment(
     path: str | Path,
     *,

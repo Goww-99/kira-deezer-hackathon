@@ -265,9 +265,44 @@ def test_level5_reuses_artifacts_and_tune5(synthetic_config) -> None:
     assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # frames reused, not rebuilt
     assert second.reports["blend"].score == pytest.approx(first.reports["blend"].score)
     assert "per-scenario choice" in second.reports
+    zoo = run_level5(load_settings(synthetic_config, [*base, "ranking.zoo=[{lgbm_num_leaves: 7}]"]))
+    assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # zoo = ranker only: frames reused
+    assert (
+        {"zoo0", "all models"} <= set(zoo.reports)
+        and "VERDICT" in zoo.text
+        and "lgbm_num_leaves=7" in zoo.text
+    )
+    final = [
+        *base,
+        "plus.tag=_final",
+        "plus.generators=[pop, title, cooc, rp3, svd]",
+        "candidates.svd_top=300",
+        "candidates.svd_factors=8",
+        "plus.ranker_playlists=100",
+    ]
+    tagged = run_level5(load_settings(synthetic_config, final))
+    assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # the tagged run has its own folder
+    assert (
+        folder.parent / "level5_final" / "val_frame.parquet"
+    ).exists() and "svd" in tagged.candidate_recall.columns
+    late = run_level5(load_settings(synthetic_config, [*base, "plus.late_features=true"]))
+    assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # late features: saved frames reused
+    assert "VERDICT" in late.text and set(late.reports)
+    hard = [*base, "plus.tag=_hard", "plus.hard_neg=5"]
+    run_level5(load_settings(synthetic_config, hard))
+    hard_dir = folder.parent / "level5_hard"
+    stamp_hard = (hard_dir / "train_rows.parquet").stat().st_mtime_ns
+    used = run_level5(load_settings(synthetic_config, [*hard, "ranking.use_hard_neg=true"]))
+    assert (hard_dir / "train_rows.parquet").stat().st_mtime_ns == stamp_hard  # the switch needs no rebuild
+    assert "VERDICT" in used.text
+    hard_tune = load_settings(
+        synthetic_config, [*hard, "tuning.level5_params={ranking.use_hard_neg: [true]}"]
+    )
+    assert "ranking.use_hard_neg=true" in run_tuning(hard_tune, 5).reports
     tuned = load_settings(synthetic_config, [*base, "tuning.level5_params={ranking.lgbm_num_leaves: [7]}"])
     out = run_tuning(tuned, 5)
     assert set(out.reports) == {"current settings", "ranking.lgbm_num_leaves=7"}
+    assert "Recall@k per scenario" in out.text and "R@200" in out.text and "pool" in out.text
     with pytest.raises(Exception, match="max_neg"):
         variants(load_settings(synthetic_config, ["tuning.level5_params={ranking.max_neg: [10]}"]), 5)
 
@@ -319,3 +354,138 @@ def test_level5_sasrec_features_on_saved_frames(synthetic_config) -> None:
     assert len(list(folder.glob("sasrec_plus_*.pt"))) == 1
     assert {"s_sasrec", "c_sasrec"} <= set(result.importance.index) | {"s_sasrec", "c_sasrec"}
     assert result.submission.rows == 50 * 36
+
+
+def test_audio_study(synthetic_config) -> None:
+    from deezer_apc.pipelines.audio_study import run_audio_study
+
+    settings = load_settings(
+        synthetic_config,
+        ["study.audio_rows=200", "study.queries=40", "study.dims=[2, 4]", "study.k=10", "study.artist_k=5"],
+    )
+    result = run_audio_study(settings)
+    table = result.table
+    reference = table[table["variant"].str.startswith("organisers")]
+    assert reference["overlap@10"].iloc[0] == 1.0  # the reference finds itself
+    assert len(table) == 1 + 3 * 2
+    assert table["overlap@10"].between(0, 1).all()
+    assert "centred PCA -> int8 (fix)" in result.text
+
+
+def test_blend_two_exports(synthetic_config) -> None:
+    from deezer_apc.pipelines.blend_exports import run_blend
+    from deezer_apc.pipelines.level5_plus import run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "output.blend_grid=[0.0, 0.5, 1.0]",
+    ]
+    other = [*base, "plus.tag=_b", "plus.ranker_seed=8", "plus.generators=[pop, title, cooc, rp3]"]
+    first = run_level5(load_settings(synthetic_config, base))
+    second = run_level5(load_settings(synthetic_config, other))
+    folder = Path(load_settings(synthetic_config, base).output.dir) / "exports"
+    paths = [sorted(folder.glob(f"ranks_synthetic{tag}_2*.parquet"))[-1] for tag in ("", "_b")]
+    assert all(p.exists() for p in paths) and paths[0] != paths[1]
+    result = run_blend(load_settings(synthetic_config, base), [str(p) for p in paths])
+    names = [k for k in result.reports if not k.startswith("blend")]
+    assert len(names) == 2 and "blend" in result.reports
+    recomputed = sorted(result.reports[n].score for n in names)
+    expected = sorted([first.reports[first.chosen].score, second.reports[second.chosen].score])
+    assert recomputed == pytest.approx(expected, abs=1e-9)  # export keeps each model's own Val-B
+    assert sum(result.weights.values()) > 0 and "VERDICT" in result.verdict
+    assert result.submission.rows == 50 * 36
+    strict = run_blend(
+        load_settings(synthetic_config, [*base, "output.blend_scenario_margin=10"]), [str(p) for p in paths]
+    )
+    assert strict.reports["blend"].score == pytest.approx(strict.reports["blend (global weights)"].score)
+    loose = run_blend(
+        load_settings(
+            synthetic_config, [*base, "output.blend_scenario_margin=-1", "output.blend_scenario_min_n=0"]
+        ),
+        [str(p) for p in paths],
+    )
+    assert "per-scenario weights" in loose.text
+    guarded = run_blend(
+        load_settings(
+            synthetic_config, [*base, "output.blend_scenario_margin=-1", "output.blend_scenario_min_n=100000"]
+        ),
+        [str(p) for p in paths],
+    )
+    assert guarded.reports["blend"].score == pytest.approx(guarded.reports["blend (global weights)"].score)
+    with pytest.raises(ValueError, match="at least two"):
+        run_blend(load_settings(synthetic_config, base), [str(paths[0])])
+
+
+def test_level5_late_features_fail_before_training(synthetic_config, monkeypatch) -> None:
+    from deezer_apc.features.late_features import LateFeatures
+    from deezer_apc.pipelines import ranker_common
+    from deezer_apc.pipelines.level5_plus import run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "plus.tag=_fail",
+    ]
+    run_level5(load_settings(synthetic_config, base))  # build the frames
+    trained = []
+    monkeypatch.setattr(ranker_common, "train_models", lambda *a, **k: trained.append(1))
+    calls = {"n": 0}
+    real_add = LateFeatures.add
+
+    def add(self, frame, queries):
+        calls["n"] += 1
+        if calls["n"] == 3:  # the test frame (after val + train rows)
+            raise RuntimeError("late features broke on the test frame")
+        real_add(self, frame, queries)
+
+    monkeypatch.setattr(LateFeatures, "add", add)
+    with pytest.raises(RuntimeError, match="test frame"):
+        run_level5(load_settings(synthetic_config, [*base, "plus.late_features=true"]))
+    assert trained == []  # failed before any ranker was trained
+
+
+def test_level5_stage2_on_saved_frames(synthetic_config) -> None:
+    from deezer_apc.pipelines.level5_plus import artifacts_fingerprint, get_ranker_split, run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+    ]
+    run_level5(load_settings(synthetic_config, base))
+    folder = load_settings(synthetic_config, base).cache_dir / "level5"
+    stamp = (folder / "val_frame.parquet").stat().st_mtime_ns
+    s2 = [
+        *base,
+        "ranking.s2_enable=true",
+        "ranking.s2_k=20",
+        "ranking.s2_low_neg=3",
+        "ranking.s2_n_estimators=30",
+        "ranking.s2_early_stopping=10",
+        "ranking.s2_min_child_samples=5",
+        "plus.late_features=true",
+        "ranking.zoo=[{lgbm_num_leaves: 7}]",
+    ]
+    plain, staged = load_settings(synthetic_config, base), load_settings(synthetic_config, s2)
+    from deezer_apc.data.loader import load_dataset
+    from deezer_apc.pipelines.common import get_split
+
+    dataset = load_dataset(plain)
+    frozen = get_split(plain, dataset)
+    ranker = get_ranker_split(plain, dataset, frozen)
+    assert artifacts_fingerprint(plain, frozen, ranker) == artifacts_fingerprint(staged, frozen, ranker)
+    for per_scenario in ("false", "true"):
+        result = run_level5(load_settings(synthetic_config, [*s2, f"ranking.per_scenario={per_scenario}"]))
+        assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # stage 2: saved frames reused
+        assert "stage 2" in result.reports and "stage 2: K=20" in result.text
+        assert "VERDICT" in result.text and "rank export" in result.text
+        assert result.submission.rows == 50 * 36

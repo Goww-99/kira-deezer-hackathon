@@ -297,23 +297,216 @@ Report the table and the "model behind each row" list. To keep the winner(s): se
 `--set ranking....`) and re-run the level (`run --level 3` ~3 min; `run --level 5` reuses the saved features).
 No submission is written by `tune`.
 
-### Level 5 + SASRec features (ready; only if tune 4 shows SASRec helps)
+### Level 5 + SASRec features — DONE 23:44: Val-B **0.1951** (+0.0014), new reference
+
+Result: NDCG 0.2222, Recall 0.1739; every seeded scenario up, title_only down (CatBoost picked instead of the
+blend; now pinned with `ranking.fixed_choice: {title_only: blend}`). `submission_5_20261128-234419.csv` is
+the new reference file (agreed margin is now 0.001, see the VERDICT rule below).
+
+The preset now has `sequence.epochs: 10` and `plus.sasrec_features: true`, so no `--set` is needed:
 
 ```bash
-caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml   --set plus.sasrec_features=true [--set sequence.epochs=<tune-4 winner>]
+git pull
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml
 ```
 
 - **No rebuild.** It reuses the saved level-5 frames and adds two SASRec scores (`s_sasrec`, `c_sasrec`) to
   every row.
 - **No leakage.** This SASRec is trained without the validation **and** without the 30k ranker playlists,
   saved as `level5/sasrec_plus_<hash>.pt`.
-- **Time:** SASRec training (~3.5 min per epoch) + ~15 min of ranker training.
-- **Report:** the Val-B table against level 5's 0.1937 (0.1938 with lambdarank).
-- **Keep it** only if it beats level 5 by more than about +0.002. Then pass the same `--set` to level 6.
+- **Time:** SASRec training, 10 epochs at ~3.4 min = ~35 min (log `SASRec epoch k/10`), + ~15 min of ranker
+  training. About 50–60 min in total; peak RAM ~10 GB.
+- **Check:** log line `SASRec level-5 features: xx.x% of ... rows scored` (expect well above 50%), and LightGBM
+  best iteration well above 1 (lambdarank).
+- **Report:** the Val-B table against level 5's 0.1937 (0.1938 with lambdarank), and where `s_sasrec` /
+  `c_sasrec` appear in the feature importance.
+- **Keep it** (upload `submission_5`) only if it beats 0.1937 by more than about +0.002. Otherwise
+  `submission_level5.csv` stays the best file; no rerun needed.
 
-### Level 6 — ensemble of level 3 + level 5 (ready; on branch `Kartikeya_2`, after tune 5)
+### Recall focus — tune 5 (recall grid) + audio study (after level 5 + SASRec)
 
-Run order on the M4 Pro from now on: **tune 5 → level 6 → tune 4** (tune 4 last: SASRec added only +0.0002).
+Leaderboard (level 5): NDCG 0.234, Recall 0.166. Current best on Val-B: 0.1951 (level 5 + SASRec; the saved
+SASRec model is reused, no retraining). The score is their harmonic mean, so at these values a Recall
+point is worth about 2× an NDCG point. Two runs, one after the other:
+
+```bash
+caffeinate -i python -m deezer_apc tune --level 5 --config configs/mac_m4pro.yaml   # ~50–60 min
+caffeinate -i python -m deezer_apc audio-study --config configs/mac_m4pro.yaml      # ~10–20 min, reads audio only
+```
+
+**Tune 5 (recall grid):** 6 variants on the saved frames (no rebuild): current settings, LightGBM
+`lgbm_truncation_level` 100 / 200, CatBoost loss `QuerySoftMax` / `PairLogit`, CatBoost early stopping on
+`RecallAt:top=50`. Report:
+1. The Val-B table, plus the "model behind each row" lines, which now show `[NDCG …, Recall …]`.
+2. **`Recall@k on Val-B`**: R@50 / R@100 / R@200 / pool per variant. Hits at ranks 51–200 are near misses a better
+   ranking could pull up; `pool` is the ceiling of the current candidates.
+3. **`Recall@k per scenario`** table of the best variant.
+
+**Audio study:** compares the audio vectors the pipeline uses (1024 → 128 uncentred projection, re-quantised to
+int8) with the full vectors as shipped, at 128 / 256 / 512 dims. Report the whole printed table (`overlap@50`,
+`same artist@10`, `int8 levels`, `variance kept`) and the median cosine line. Nothing in the pipeline changes.
+
+### FINAL RUN on the M4 Pro (overnight, after the recall tune 5 and the audio study)
+
+One rebuild that combines everything that worked, in its own folder (`plus.tag=_final`), so the current level-5
+frames and submissions stay untouched. It ends with a **VERDICT** line: `NEW BEST … -> submit <file>` only if it
+beats the best earlier level-5/6 Val-B in `outputs/experiments.csv` by more than 0.001, otherwise
+`NOT better -> keep …`. Never upload a run whose verdict is NOT better.
+
+**Fill in the command from the earlier reports (rules):**
+
+| Part | Rule | If the rule fails |
+|---|---|---|
+| `ranking.zoo` | always `{lgbm_objective: binary}` (pointwise LightGBM: cheap, recall-friendly), plus the **2 best tune-5 variants by Recall** (from the `[NDCG …, Recall …]` lines) whose overall score is ≥ current settings − 0.0005, written as overrides, e.g. `{catboost_loss: QuerySoftMax}` | fewer entries (0–1) |
+| `data.audio_center=true` | audio study: `centred PCA -> int8 (fix)` beats `pipeline now` by ≥ 0.03 overlap@50 at dim 128 | leave out |
+| `data.audio_dim=256` | with the fix on: `centred … 256` beats `centred … 128` by ≥ 0.03 overlap@50 | keep 128 |
+| `candidates.n_cand=250` | tune 5 `Recall@k` of the best variant: R@200 ≥ 0.8 × pool (ranking already finds most of the pool, so the pool limits) | keep 200 |
+| `plus.sasrec_features` | on in the preset (level 5 + SASRec: +0.0014, `s_sasrec` = #3 feature) | |
+
+```bash
+git pull
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml \
+  --set plus.tag=_final \
+  --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd]" \
+  --set plus.ranker_playlists=45000 --set plus.hard_neg=50 \
+  --set ranking.lgbm_bag=3 --set ranking.catboost_bag=2 \
+  --set "ranking.zoo=[{lgbm_objective: binary}, {<best recall variant>}, {<second>}]" \
+  [--set data.audio_center=true] [--set data.audio_dim=256] [--set candidates.n_cand=250]
+```
+
+- **Time:** about 3.5–4.5 h. With `audio_center`, the dataset is re-read once (~15–25 min). New 45k ranker
+  split and all candidates (~2 h, PureSVD included), SASRec retrained for the new split (~35 min), rankers
+  (~1–1.5 h: LightGBM × 3, CatBoost × 2, zoo). Peak RAM expected 10–14 GB.
+- **Check:** `ranker split …: 45,000 playlists`; an `svd` column in the candidate recall table; the Val-B table now
+  also has `zoo0`, `zoo1`, `all models`; the `model zoo:` lines; the **VERDICT** line.
+- **Report** as `run_reports/2026-11-29_final_mac_m4pro.md`: the full command used, the Val-B table, NDCG / Recall
+  of the chosen model, per-scenario choice, the verdict line, time and peak RSS.
+- If memory gets tight (swap growing): stop, add `--set plus.chunk_playlists=2500`, restart (splits are saved).
+- `plus.hard_neg=50` also saves 50 *hard* negatives per ranker playlist (highest blend score among the negatives
+  not drawn), flagged. FINAL does **not** train on them (default); FINAL B below does.
+
+### FINAL B on the M4 Pro — re-run on the FINAL's frames (right after FINAL, ~1.5–2 h, no rebuild)
+
+The FINAL started at 01:35 on code `e2671f8`: its frames have **no hard negatives** (so `use_hard_neg` is not
+possible) and it writes **no rank export** (needed for the morning blend). FINAL B fixes the export and adds
+the cheap extras on the **same frames**:
+
+```bash
+git pull
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml \
+  --set plus.tag=_final \
+  --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd]" \
+  --set plus.ranker_playlists=45000 \
+  --set ranking.lgbm_bag=3 --set ranking.catboost_bag=2 --set ranking.catboost_iterations=2000 \
+  --set "ranking.zoo=[{lgbm_truncation_level: 200}, {catboost_loss: QuerySoftMax}, {lgbm_objective: binary}]" \
+  --set data.audio_center=true \
+  --set plus.late_features=true
+```
+
+- Exactly the FINAL's `--set` list (do **not** add `plus.hard_neg`: that would rebuild for ~4 h), plus the
+  `binary` zoo entry and `plus.late_features=true`: new columns added to the saved frames (`art_aff` related-artist
+  affinity, `artist_pop_rank`, `album_pop_rank`, next-track transitions `trans1_last` / `trans5_last` /
+  `trans5_last3` / `fwd_share`), and the `*_last` features blanked for `title_25rand` (random seeds). They are
+  computed from a context without the validation and ranker playlists (val / train rows) or from the full
+  training set (test rows): log line `late features on the saved frames …` with its time (expect ~10–30 min).
+- If the late-features step takes more than ~45 min or fails: stop, rerun without `plus.late_features=true`.
+- **Check:** the log says "reusing saved feature frames" (if it says "do not match", stop and report); SASRec is
+  loaded, not retrained; the `rank export (for blend): …` line; the VERDICT (compares with FINAL too).
+- Report as `run_reports/2026-11-29_final_b_mac_m4pro.md` (command, Val-B table, NDCG / Recall, VERDICT, export
+  path, time, peak RSS).
+
+### Schedule and pick rules for the rest of the night (decided in advance)
+
+> **07:30 CHANGE (to save time): stop FINAL C now (Ctrl-C), `git pull`, then run in this order:**
+> 1. **FINAL D** (stage 2, section 2b below) **right away**: ~75–85 min, ends ~09:00.
+> 2. **FINAL C-light** right after FINAL D (~60–70 min, ends ~10:10): FINAL C's command below but with
+>    `--set ranking.catboost_bag=1` and **without** the `ranking.zoo` line (the zoo and the second CatBoost added
+>    nothing in FINAL B: zoo models and the per-scenario choice were within 0.0002, and they cost ~55 min):
+>    ```bash
+>    caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml >      --set data.audio_center=true >      --set ranking.lgbm_bag=3 --set ranking.catboost_bag=1 --set ranking.catboost_iterations=2000 >      --set plus.late_features=true
+>    ```
+>    Same checks and report as FINAL C (`run_reports/2026-11-29_final_c_mac_m4pro.md`).
+> 3. **Blend (~10:15):** FINAL B + FINAL D + FINAL C-light exports (+ the Air's, if any), step 3 below.
+> If FINAL D fails: report the error, then run FINAL C-light anyway (the blend of B + C-light is the fallback).
+
+
+The MacBook Air is paused until ~07:30, so **this Mac produces two different models itself** for the blend:
+
+1. **FINAL B** (right after FINAL, ~1.5–2 h): see above. Writes `outputs/exports/ranks_mac_m4pro_final_<time>.parquet`.
+2. **FINAL C** (right after FINAL B, ~1–1.5 h, no rebuild): the **original level-5 frames** (`level5/`: 30k ranker
+   playlists, no svd, built before the audio fix: a different model from `_final`) with the same extras:
+
+   ```bash
+   caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml \
+     --set data.audio_center=true \
+     --set ranking.lgbm_bag=3 --set ranking.catboost_bag=2 --set ranking.catboost_iterations=2000 \
+     --set "ranking.zoo=[{lgbm_truncation_level: 200}, {catboost_loss: QuerySoftMax}, {lgbm_objective: binary}]" \
+     --set plus.late_features=true
+   ```
+   - `data.audio_center=true` only avoids re-reading the data (FINAL rewrote the dataset cache with it); the saved
+     `level5/` frames are reused as they are. Check: "reusing saved feature frames" (if "do not match": stop),
+     SASRec loaded (`sasrec_plus_19e45701.pt`), the VERDICT, `rank export (for blend): …ranks_mac_m4pro_<time>`.
+   - Report `run_reports/2026-11-29_final_c_mac_m4pro.md` (command, Val-B table, NDCG / Recall, VERDICT, export,
+     time, peak RSS).
+2b. **FINAL D — stage 2** (runs FIRST now, see the 07:30 change above; ~75–85 min,
+   no rebuild): FINAL B's `_final` frames + late features, a lighter stage 1 (no zoo, one CatBoost) and the new
+   **stage-2 reranker** (`ranking.s2_enable`): a second LightGBM re-orders each playlist's top 150, trained on the
+   full Val-A pools (real hard negatives around rank 50, which stage 1 never sees), cross-fitted on the two Val-A
+   halves and early-stopped on the exact challenge metric. It adds the label `stage 2` (column `p_s2`).
+
+   ```bash
+   caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_m4pro.yaml      --set plus.tag=_final      --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd]"      --set plus.ranker_playlists=45000      --set ranking.lgbm_bag=3 --set ranking.catboost_bag=1 --set ranking.catboost_iterations=2000      --set data.audio_center=true --set plus.late_features=true      --set ranking.s2_enable=true --set ranking.per_scenario=false
+   ```
+   - **Check:** "reusing saved feature frames" (if "do not match": stop); SASRec loaded; the two stage-2 lines
+     `LightGBM: … training rows, best iteration N` (N should be > 50 and < 3000); the line
+     `stage 2: K=150, base=p_avg, alpha=…, best iterations=[…], out-of-fold Val-A score base=… stage 2=…
+     (delta …)`; the Val-B row `stage 2`; the VERDICT; the `rank export` line.
+   - If it fails or runs out of memory: report the error and skip it (FINAL B stays the incumbent).
+   - Report `run_reports/2026-11-29_final_d_mac_m4pro.md`: command, Val-B table (with NDCG / Recall of `stage 2`
+     and of `LightGBM + CatBoost`), the full `stage 2:` line, VERDICT, export, time, peak RSS.
+   - **Pick rule for stage 2:** use FINAL D's file only if its VERDICT is NEW BEST (Val-B > 0.1987, i.e. FINAL B
+     + 0.001) **and** the out-of-fold Val-A delta is > 0. Otherwise its export still goes into the blend.
+3. **Blend (~09:30–10:00):** FINAL B + FINAL C (+ FINAL D), plus the Air's latest export if one has arrived by then:
+   `blend --config configs/mac_m4pro.yaml --inputs <final B export> <final C export> [<final D export>] [<air export>]`.
+   Report `run_reports/2026-11-29_blend_mac_m4pro.md`.
+4. **If FINAL B's Val-B is more than 0.0015 below FINAL's:** replace FINAL C by FINAL B's command with
+   `--set plus.late_features=false` (the late features hurt; this gives the FINAL model's export instead).
+5. **Pick rules (Val-B; the private leaderboard decides, so never pick by public-leaderboard bumps):**
+   - use `blend` (per-scenario weights) only if it beats `blend (global weights)` by more than 0.001; otherwise
+     use the global blend;
+   - use a single model instead of the blend only if it beats the blend by more than 0.0015;
+   - the file must have a NEW BEST VERDICT and pass `check-submission` (350,000 rows).
+
+### MORNING — blend with the MacBook Air's final model (~10 min, after FINAL B and the Air's FINAL)
+
+Every level-5 run now also writes `outputs/exports/ranks_<preset><tag>_<time>.parquet` (its best 300 tracks per
+playlist; the path is printed as `rank export (for blend): …`). The Air sends its best export file (AirDrop) to
+this Mac, into `outputs/exports/`. Then:
+
+```bash
+caffeinate -i python -m deezer_apc blend --config configs/mac_m4pro.yaml \
+  --inputs outputs/exports/ranks_mac_m4pro_final_<time of the better of FINAL / FINAL B>.parquet \
+           outputs/exports/ranks_mac_air_r25k_<time>.parquet
+```
+
+- **What it does:** merges the two rankings per (playlist, track) and tries the weights 0 / 0.25 / 0.5 / 0.75 / 1
+  per file on the Val-A playlists neither model trained on (100 % one file is allowed, so the blend can only fall
+  back to the better model), measures on Val-B and writes `submission_7`. A scenario gets its own weights only if
+  they beat the global ones on that scenario's Val-A playlists by more than 0.002 (line `per-scenario weights`).
+- **Check:** each input's `Val-B … on its machine, … recomputed here` (must agree within 0.002, otherwise stop and
+  report); the weights and per-scenario weights; the Val-B table (each input, `blend (global weights)`, `blend`);
+  the **VERDICT** line (compared with both inputs and
+  everything earlier on this Mac).
+- **Report** as `run_reports/2026-11-29_blend_mac_m4pro.md`: the command, the weights, the Val-B table, NDCG / Recall
+  of the blend, the verdict, the submission line.
+- Pick the Pro input from the run whose VERDICT was NEW BEST (FINAL or FINAL B). If neither was, there is no export of
+  the 0.1951 run (it ran before exports existed): run `run --level 5 --config configs/mac_m4pro.yaml` once more
+  (~50 min, frames and SASRec reused) to get one, or blend only if time allows.
+
+### Level 6 — not needed on the M4 Pro any more
+
+On the MacBook Air the level 3 + level 5 ensemble gave level 3 a weight of 0 (0.1824 vs 0.1924), so it adds
+nothing. Branch `Kartikeya_2` is now the Air's own build. The old instructions below are kept for reference only.
 
 ```bash
 git fetch && git checkout Kartikeya_2 && git pull

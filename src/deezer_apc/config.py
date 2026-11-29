@@ -40,6 +40,7 @@ class DataSettings:
     duckdb_threads: int | None = None
     audio_dim: int | None = 128
     audio_fit_rows: int = 200_000
+    audio_center: bool = False
     audio_batch_rows: int = 50_000
 
 
@@ -76,6 +77,9 @@ class CandidateSettings:
     emb_recency_min: float = 0.5
     rp3_alpha: float = 1.0
     rp3_beta: float = 0.5
+    svd_top: int = 200_000
+    svd_factors: int = 128
+    svd_iter: int = 4
 
 
 def _level1_weights() -> dict[str, dict[str, float]]:
@@ -151,6 +155,9 @@ class PlusSettings:
     pair_max_rows: int = 50_000
     use_catboost: bool = False
     sasrec_features: bool = False
+    tag: str = ""
+    hard_neg: int = 0
+    late_features: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,9 +199,32 @@ class RankingSettings:
     catboost_iterations: int = 1500
     catboost_depth: int = 8
     catboost_learning_rate: float = 0.06
+    catboost_loss: str = "YetiRank"
+    catboost_metric: str = "NDCG:top=50"
     importance_top: int = 25
     lgbm_bag: int = 1
+    catboost_bag: int = 1
+    zoo: list[dict] = field(default_factory=list)
+    fixed_choice: dict[str, str] = field(default_factory=dict)
+    use_hard_neg: bool = False
     per_scenario: bool = False
+    # stage 2 (pipelines/stage2.py): a second LightGBM re-orders each playlist's stage-1 top ``s2_k``, trained
+    # on the full Val-A pools (cross-fitted halves) and early-stopped on the exact challenge metric
+    s2_enable: bool = False
+    s2_k: int = 150
+    s2_base: str = "auto"  # stage-1 column; auto = p_all, else p_avg, else p_lgbm (fixed rule, never Val-B)
+    s2_truncation: int = 60
+    s2_num_leaves: int = 31
+    s2_min_child_samples: int = 200
+    s2_learning_rate: float = 0.03
+    s2_n_estimators: int = 3000
+    s2_early_stopping: int = 200
+    s2_colsample: float = 0.6
+    s2_subsample: float = 0.8
+    s2_lambda_l2: float = 10.0
+    s2_bag: int = 1
+    s2_alphas: list[float] = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75])
+    s2_low_neg: int = 20
 
 
 @dataclass(frozen=True)
@@ -221,6 +251,22 @@ class SequenceSettings:
 
 
 @dataclass(frozen=True)
+class StudySettings:
+    """``audio-study``: how much the audio projection + int8 re-quantisation keep of the organisers' vectors.
+
+    ``audio_rows`` tracks are sampled among the ``candidates.emb_top`` most played training tracks (the tracks
+    audio kNN searches); the first ``queries`` of them are queries; neighbours are compared at ``k``.
+    """
+
+    audio_rows: int = 100_000
+    queries: int = 1_000
+    dims: list[int] = field(default_factory=lambda: [128, 256, 512])
+    k: int = 50
+    artist_k: int = 10
+    query_chunk: int = 250
+
+
+@dataclass(frozen=True)
 class OutputSettings:
     """Where submissions and the experiment log are written."""
 
@@ -228,6 +274,11 @@ class OutputSettings:
     submissions_dir: str = "outputs/submissions"
     experiments_csv: str = "outputs/experiments.csv"
     include_controls: bool = False
+    champion_margin: float = 0.001
+    export_top: int = 300
+    blend_grid: list[float] = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75, 1.0])
+    blend_scenario_margin: float = 0.002
+    blend_scenario_min_n: int = 800
 
 
 @dataclass(frozen=True)
@@ -245,6 +296,7 @@ class Settings:
     plus: PlusSettings = field(default_factory=PlusSettings)
     ranking: RankingSettings = field(default_factory=RankingSettings)
     sequence: SequenceSettings = field(default_factory=SequenceSettings)
+    study: StudySettings = field(default_factory=StudySettings)
     output: OutputSettings = field(default_factory=OutputSettings)
 
     @property
