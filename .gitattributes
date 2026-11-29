@@ -1,0 +1,8 @@
+# Normalise line endings so Windows and macOS checkouts produce identical files.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.parquet binary
+*.npz binary
+*.pdf binary
+*.png binary

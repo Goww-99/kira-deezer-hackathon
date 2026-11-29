@@ -1,0 +1,12 @@
+# Google Colab (free), ~12 GB RAM, T4 GPU. Train SASRec (level 4), save weights, move them to the Mac.
+data:
+  train_sample: 500000
+validation:
+  n_val: 10000
+candidates:
+  n_cand: 100
+  ease_top: 30000
+ranking:
+  max_neg: 100
+sequence:
+  device: cuda

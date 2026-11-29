@@ -1,0 +1,11 @@
+duckdb
+pyarrow
+numpy
+pandas
+scipy
+scikit-learn
+lightgbm
+catboost
+torch                    # EASE on GPU (notebooks 2-4) and SASRec (notebook 4)
+sentence-transformers    # multilingual title encoder (notebooks 2-4); TF-IDF fallback if missing
+# sansa                  # optional: EASE on millions of tracks (set use_sansa=True)

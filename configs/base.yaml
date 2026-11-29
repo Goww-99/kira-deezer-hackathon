@@ -1,0 +1,156 @@
+# Every default setting, documented. Presets (mac_m4pro, laptop_tiny, colab_gpu) override only what differs.
+# Override any key on the command line:  --set candidates.n_cand=100
+# Unknown keys are rejected, so a typo fails loudly instead of being ignored.
+
+seed: 42                       # global seed; every random step derives from config seeds
+
+data:
+  raw_dir: data/raw            # folder given to download-datasets.py --output
+  cache_dir: data/cache        # artefacts go to <cache_dir>/<profile>/
+  train_sample: null           # cap on training playlists (null = all); sampled in DuckDB by hash(playlist_id)
+  use_audio: true              # load audio embeddings if the folder exists
+  min_playlist_tracks: 2       # training playlists with fewer known tracks are dropped
+  restrict_catalog: false      # true = keep only tracks appearing in the loaded train/test playlists (saves RAM)
+  duckdb_memory_limit: null    # e.g. "3GB"; null = DuckDB default (80% of RAM), spills to disk beyond it
+  duckdb_threads: null         # null = all cores
+  audio_dim: 128               # real audio embeddings are 1024-d: PCA-projected to this dim; null = keep all
+  audio_fit_rows: 200000       # tracks sampled to fit the audio projection
+  audio_center: false          # true = subtract the mean before projecting (audio-study fix; re-reads audio)
+  audio_batch_rows: 50000      # audio rows streamed per batch (bounded memory)
+
+validation:
+  n_val: 20000                 # held-out training playlists (alternating Val-A / Val-B)
+  seed: 42                     # seed of the frozen split (never change mid-event)
+
+candidates:
+  n_cand: 150                  # candidates kept per generator per playlist
+  n_pop_cand: 50               # popular tracks always added to the pool
+  cooc_a: 0.5                  # co-occurrence: playlist-length damping
+  cooc_b: 2.0                  # co-occurrence: reward for playlists sharing many seeds
+  cooc_c: 0.3                  # co-occurrence: popularity damping
+  item_knn_beta: 0.9           # vl6 item-item kNN: score * pop^-(1-beta)
+  user_knn_beta: 0.6           # vl6 user-user kNN
+  knn_max_rows: 50000          # cap on neighbour playlists per query
+  ease_top: 20000              # most popular tracks kept for EASE (memory grows with the square)
+  ease_lambda: 500.0           # EASE L2 regularisation
+  emb_top: 300000              # tracks searchable by embedding kNN
+  title_model: paraphrase-multilingual-MiniLM-L12-v2   # null = TF-IDF fallback
+  title_k: 30                  # similar training titles pooled per query
+  title_min_sim: 0.35          # minimum similarity for a title to be pooled
+  title_smoothing: 5.0         # title track frequency = count / (n_playlists_with_title + smoothing)
+  title_track_cap: 1000        # title encoder: most frequent tracks kept per training title
+  title_sim_power: 3.0         # title encoder: a similar title votes with weight similarity ** power
+  artist_top: 50               # artist generator: most popular tracks kept per artist
+  emb_recency_min: 0.5         # embedding kNN: weight of the first seed (last seed = 1) when order matters
+  rp3_alpha: 1.0               # RP3beta: seed -> playlist step damped by pop(seed) ** alpha
+  rp3_beta: 0.5                # RP3beta: arrival score divided by pop(track) ** beta
+  svd_top: 200000              # PureSVD: most popular tracks factorised
+  svd_factors: 128             # PureSVD: latent factors
+  svd_iter: 4                  # PureSVD: randomized-SVD power iterations
+
+level1:                        # baseline: z-scores of each generator, weighted sum per scenario
+  generators: [pop, title, cooc]
+  weights:                     # scenario key or default -> {generator: weight}
+    default:    {cooc: 1.0, title: 0.3, pop: 0.05}
+    title_only: {title: 1.0, pop: 0.1}
+    title_1:    {cooc: 1.0, title: 0.6, pop: 0.05}
+  tune_weights: false          # true = greedy weight search on Val-A (see tuning)
+
+level2:                        # modern ensemble; weights are the starting point of the Val-A search
+  generators: [pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist]
+  weights:
+    default:
+      {ease: 0.5, item_knn: 0.3, user_knn: 0.3, cooc: 0.2, emb: 0.1, audio: 0.05,
+       title_enc: 0.2, title: 0.1, artist: 0.1, pop: 0.05}
+    title_only: {title: 0.5, title_enc: 0.5, pop: 0.1}
+  tune_weights: true
+  save_pools: true             # keep validation / test candidate pools for level 3
+
+tuning:
+  grid: [0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.0]   # weights tried per generator
+  rounds: 2                    # passes over all generators
+  max_playlists: 3000          # Val-A playlists per scenario used by the search
+  level1_params: {}            # `tune --level 1`: {dotted.setting: [values]}, tried one at a time
+  level2_params: {}            # `tune --level 2`: same for level 2
+  level3_params: {}            # `tune --level 3`: ranking.* only (rankers retrained on saved features)
+  level4_params: {}            # `tune --level 4`: sequence.* / ranking.* (SASRec retrained per variant)
+  level5_params: {}            # `tune --level 5`: ranking.* except max_neg (needs a `run --level 5` first)
+  max_val_playlists: null      # tune on a fixed seeded subsample of the validation playlists (null = all)
+  retune_weights: false        # false = reuse weights (level 2: from its last run); true = re-tune per variant
+
+plus:                          # level 5 ("level 3+"): run --level 5
+  generators: [pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3]
+  ranker_playlists: 40000      # extra test-like training playlists, used only to train the ranker
+  ranker_seed: 7               # seed of that split (disjoint from the validation split)
+  chunk_playlists: 5000        # ranker pools built and sampled this many playlists at a time (memory)
+  transductive: true           # add the seeds of the scored playlists (validation / test) to the training matrix
+  pair_max_rows: 50000         # pair features: at most this many neighbour playlists per query
+  use_catboost: false          # CatBoost on millions of rows is slow on CPU
+  sasrec_features: false       # add SASRec scores (s_sasrec, c_sasrec) to the saved level-5 frames
+  tag: ""                      # saves to level5<tag>/ (e.g. _final) so variants do not overwrite each other
+  hard_neg: 0                  # extra high-blend negatives saved per ranker playlist (flagged; see use_hard_neg)
+  late_features: false         # add related-artist / rank / transition features to the saved frames (no rebuild)
+
+ranking:                       # level 3: trained on Val-A, early-stopped on a slice of Val-A, measured on Val-B
+  max_neg: 150                 # random negatives per playlist for ranker training (all positives kept)
+  use_catboost: true           # CatBoost YetiRank next to LightGBM (slower on CPU)
+  early_stopping_rounds: 100
+  stop_fraction: 0.2           # share of Val-A playlists held out for early stopping (keeps Val-B honest)
+  lgbm_objective: lambdarank   # or rank_xendcg
+  lgbm_n_estimators: 2000
+  lgbm_learning_rate: 0.05
+  lgbm_num_leaves: 63
+  lgbm_min_child_samples: 50
+  lgbm_subsample: 0.8
+  lgbm_colsample: 0.8
+  lgbm_truncation_level: 60
+  catboost_iterations: 1500
+  catboost_depth: 8
+  catboost_learning_rate: 0.06
+  catboost_loss: YetiRank      # recall-oriented alternatives: QuerySoftMax, PairLogit
+  catboost_metric: "NDCG:top=50"   # early-stopping metric; recall-oriented: "RecallAt:top=50"
+  catboost_bag: 1              # CatBoost models (seeds) averaged into p_cat
+  zoo: []                      # extra ranker variants (ranking.* overrides), e.g. [{catboost_loss: QuerySoftMax}]
+  fixed_choice: {}             # per-scenario choice pinned for some scenarios, e.g. {title_only: blend}
+  use_hard_neg: false          # train on the flagged hard negatives too (needs frames built with plus.hard_neg)
+  importance_top: 25           # features listed in the importance report
+  lgbm_bag: 1                  # LightGBM models with different seeds, averaged
+  per_scenario: false          # pick the best model per scenario on held-out Val-A playlists
+
+sequence:
+  device: auto                 # auto = cuda -> mps -> cpu
+  dim: 128
+  layers: 2
+  heads: 2
+  dropout: 0.2
+  max_len: 50                  # seed songs seen by the model (test has at most 25)
+  min_count: 3                 # tracks seen fewer times are out of vocabulary
+  max_vocab: 500000
+  batch_size: 256
+  epochs: 5
+  lr: 0.001
+  n_neg: 2048                  # shared negatives per batch (sampled softmax)
+  target: future               # future = random later track (vl6 trick); next = next track
+  max_hours: 3.0               # wall-clock budget for training
+  refit_full: false            # true = retrain on all training playlists for the test (doubles training time)
+  infer_batch: 512             # playlists encoded per forward pass at inference
+  score_chunk_rows: 1000000    # candidate rows scored at once (bounds memory)
+
+study:                         # python -m deezer_apc audio-study (reads audio only; no pipeline change)
+  audio_rows: 100000           # tracks sampled among the candidates.emb_top most played training tracks
+  queries: 1000                # of which this many are kNN queries
+  dims: [128, 256, 512]        # projection sizes compared with the full 1024-d vectors
+  k: 50                        # neighbours compared (overlap@k)
+  artist_k: 10                 # same-artist rate among the first artist_k neighbours
+  query_chunk: 250             # queries scored at once (memory: chunk x audio_rows floats)
+
+output:
+  champion_margin: 0.001       # a run is a NEW BEST only if it beats the previous best Val-B by this
+  export_top: 300              # level 5 exports its best 300 tracks per playlist (outputs/exports/) for `blend`
+  blend_grid: [0.0, 0.25, 0.5, 0.75, 1.0]   # `blend`: weights tried per input file
+  blend_scenario_margin: 0.002 # a scenario gets its own weights only if they beat the global ones by this
+  blend_scenario_min_n: 800    # ... and only with this many Val-A choice playlists (small scenarios = noise)
+  dir: outputs
+  submissions_dir: outputs/submissions
+  experiments_csv: outputs/experiments.csv
+  include_controls: false      # true = also write the 128 optional control playlists (not scored)
