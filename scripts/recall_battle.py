@@ -12,6 +12,7 @@ Val-B 0.2004. A plugin that crashes is reported and skipped (the battle goes on)
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 import traceback
@@ -101,8 +102,17 @@ def main(argv: list[str] | None = None) -> int:
         "--margin", type=float, default=0.0005, help="Val-B gain over the base to write a submission"
     )
     p.add_argument("--budget", type=float, default=180.0, help="seconds per plugin on Val-A")
+    p.add_argument("--no-album", action="store_true", help="base = FINAL B export only (no album injection)")
+    p.add_argument(
+        "--force",
+        action="append",
+        default=[],
+        help="NAME=JSON params: skip the battle, apply these plugins in order, always write a submission",
+    )
     p.add_argument("--set", dest="overrides", action="append", default=[])
     a = p.parse_args(argv)
+    fixed = () if a.no_album else FIXED
+    forced = [(f.split("=", 1)[0], json.loads(f.split("=", 1)[1])) for f in a.force]
     start = time.perf_counter()
     settings = load_settings(a.config, a.overrides)
     ds = load_dataset(settings)
@@ -119,15 +129,31 @@ def main(argv: list[str] | None = None) -> int:
 
     ctx = build_ctx(split.queries, fit_val, cat, ds.collab.vectors)
     val = src.val[src.val[PLAYLIST_ID].astype(str).isin(choice | b_ids)]
-    base = base_frame(val, split.queries, ctx.pop, cat)
+    base = base_frame(val, split.queries, ctx.pop, cat, fixed)
     fa = base[base[PLAYLIST_ID].isin(choice)].reset_index(drop=True)
     fb = base[base[PLAYLIST_ID].isin(b_ids)].reset_index(drop=True)
+    base_name = "FINAL B export only" if a.no_album else "FINAL B + album injection v3"
     ra0, rb0 = _evaluate(fa, "s", choice_split, fallback), _evaluate(fb, "s", val_b, fallback)
     print(
-        f"base (FINAL B + album injection v3): Val-A {ra0.score:.4f} (R {ra0.recall:.4f}) | "
+        f"base ({base_name}): Val-A {ra0.score:.4f} (R {ra0.recall:.4f}) | "
         f"Val-B {rb0.score:.4f} (R {rb0.recall:.4f} N {rb0.ndcg:.4f})",
         flush=True,
     )
+
+    if forced:
+        by_name = {getattr(m, "NAME", "?"): m for m in load_plugins([n for n, _ in forced])}
+        plugins = [by_name[n] for n, _ in forced]
+        stack = [(n, by_name[n], prm) for n, prm in forced]
+        cur_b = fb
+        for _name, plug, prm in stack:
+            cur_b, _ = run_plugin(plug, cur_b, ctx, prm)
+        rbs = _evaluate(cur_b, "s", val_b, fallback)
+        print(
+            f"FORCED {forced}: Val-B {rbs.score:.4f} (R {rbs.recall:.4f} N {rbs.ndcg:.4f}) | "
+            f"dB {rbs.score - rb0.score:+.4f} dRecallB {rbs.recall - rb0.recall:+.4f} (written regardless)",
+            flush=True,
+        )
+        return _write_test(a, settings, ds, src, cat, plugins, ctx, stack, fixed, rbs, rb0, start)
 
     plugins = load_plugins([x for x in a.only.split(",") if x] or None)
     board = []
@@ -182,11 +208,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Elapsed {time.perf_counter() - start:.0f}s")
         return 0
 
+    return _write_test(a, settings, ds, src, cat, plugins, ctx, stack, fixed, rbs, rb0, start)
+
+
+def _write_test(a, settings, ds, src, cat, plugins, ctx, stack, fixed, rbs, rb0, start) -> int:
+    """Apply the base + the stacked plugins to the test playlists and write the submission."""
     clear_caches(plugins)
     del ctx
     pop_full = np.bincount(ds.train.items, minlength=cat.n_items).astype(np.float32)
     tctx = build_ctx(ds.test, ds.train, cat, ds.collab.vectors)
-    cur = base_frame(src.test, ds.test, pop_full, cat)
+    cur = base_frame(src.test, ds.test, pop_full, cat, fixed)
     for name, plug, params in stack:
         cur, secs = run_plugin(plug, cur, tctx, params)
         print(f"test: {name} applied ({secs:.0f}s)", flush=True)

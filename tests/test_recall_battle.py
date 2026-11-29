@@ -73,3 +73,25 @@ def test_clear_caches_empties_plugin_caches() -> None:
         for name, value in vars(plug).items():
             if name.startswith("_") and "CACHE" in name and isinstance(value, dict):
                 assert not value, f"{plug.NAME}.{name} not cleared"
+
+
+def test_forced_pop_tail_without_album(synthetic_config, capsys) -> None:
+    from deezer_apc.pipelines.level5_plus import run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+    ]
+    run_level5(load_settings(synthetic_config, base))
+    folder = Path(load_settings(synthetic_config, base).output.dir) / "exports"
+    path = sorted(folder.glob("ranks_synthetic_2*.parquet"))[-1]
+    args = ["--config", str(synthetic_config), "--input", str(path), "--no-album"]
+    args += ["--force", 'pop_tail={"K": 20, "w": 5.0}']
+    for o in base:
+        args += ["--set", o]
+    assert recall_battle.main(args) == 0
+    text = capsys.readouterr().out
+    assert "base (FINAL B export only)" in text and "FORCED" in text and "submission:" in text
