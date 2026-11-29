@@ -1,0 +1,40 @@
+# Status — both Macs, 2026-11-29 (~08:45)
+
+Same file on `Kartikeya` (MacBook Pro) and `Kartikeya_2` (MacBook Air). Frozen split `1af2c75a20`.
+
+## Submission to keep selected
+
+**`submission_final_b.csv`** — Pro FINAL B, Val-B **0.1977**, public leaderboard **0.197** (NDCG 0.239, Recall 0.168).
+Public leaderboard: 7th; top teams 0.210.
+
+## Everything tried since FINAL B (all flat)
+
+| Experiment | Machine | Val-B | vs FINAL B | Report |
+|---|---|---|---|---|
+| FINAL B (current best) | Pro | **0.1977** | — | `2026-11-29_final_b_mac_m4pro.md` |
+| FINAL D (stage-2 reranker) | Pro | 0.1974 | -0.0003 | `2026-11-29_final_d_mac_m4pro.md` |
+| Air FINAL-S2 (stage 2, 25k ranker) | Air | 0.1957 | -0.0020 | `2026-11-29_air_final_s2.md` |
+| `blend` Pro FINAL B + Air FINAL-S2 | Air | 0.1975 | -0.0002 | `2026-11-29_air_blend.md` |
+| recall blend (linear / log / RRF), Val-A pick | Air | 0.1979 | +0.0002 | `2026-11-29_air_recall_blend.md` |
+| RRF of uploaded submissions (FB + L5s + L5) | laptop | — | public 0.197 (same) | — |
+
+**Reading:** every reranking or blend of the existing rankers lands within ±0.0003. The two rankers share the same
+generators and features, so combining them adds nothing. Only a *new signal* can move the score.
+
+## Next and last experiment: `scripts/rerank_export.py` (not run yet)
+
+Post-hoc rerank of the FINAL B export's top-k with three signals no ranker sees: `nb_max` (best seed-overlap share of
+a training playlist containing the candidate: near-duplicate playlists), `nb_vote` (share^4-weighted neighbour
+vote) and `prf` (mean collab cosine to the export's own top 10; also helps title_only). Weights chosen on Val-A
+choice playlists, measured on Val-B. It writes a submission only if Val-B beats the export by 0.001.
+No retraining: ~10-25 min.
+
+| Machine | Command | Window |
+|---|---|---|
+| Air | `.venv/bin/python scripts/rerank_export.py --config configs/mac_air.yaml --input outputs/exports/ranks_mac_m4pro_final_20261129-065949.parquet --k 150` | top 150 |
+| Pro | `python scripts/rerank_export.py --config configs/mac_m4pro.yaml --input outputs/exports/ranks_mac_m4pro_final_20261129-065949.parquet --k 300` | top 300 |
+
+## Upload rule
+
+Upload a `submission_rerank_*.csv` only if its Val-B is **>= 0.1987**; if both Macs pass, the higher one.
+Otherwise keep `submission_final_b.csv` selected. Never select a file that was not checked on Val-B.
