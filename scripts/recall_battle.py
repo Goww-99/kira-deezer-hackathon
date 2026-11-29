@@ -77,6 +77,15 @@ def sanitize(out: pd.DataFrame, ctx) -> pd.DataFrame:
     return out.sort_values("s", ascending=False, kind="stable").drop_duplicates([PLAYLIST_ID, ITEM])
 
 
+def clear_caches(plugins) -> None:
+    """Empty every module-level ``_*CACHE*`` dict of the plugins (keyed by id(ctx), which Python may
+    reuse for the next ctx: validation structures must never be served to the test)."""
+    for plug in plugins:
+        for name, value in list(vars(plug).items()) if hasattr(plug, "__dict__") else []:
+            if name.startswith("_") and "CACHE" in name and isinstance(value, dict):
+                value.clear()
+
+
 def run_plugin(plugin, frame, ctx, params):
     t0 = time.perf_counter()
     out = sanitize(plugin.apply(frame.copy(), ctx, dict(params)), ctx)
@@ -91,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--margin", type=float, default=0.0005, help="Val-B gain over the base to write a submission"
     )
+    p.add_argument("--budget", type=float, default=180.0, help="seconds per plugin on Val-A")
     p.add_argument("--set", dest="overrides", action="append", default=[])
     a = p.parse_args(argv)
     start = time.perf_counter()
@@ -125,7 +135,11 @@ def main(argv: list[str] | None = None) -> int:
         name = getattr(plug, "NAME", "?")
         try:
             best = None
+            t_plug = time.perf_counter()
             for params in list(plug.GRID)[:MAX_GRID]:
+                if best is not None and time.perf_counter() - t_plug > a.budget:
+                    print(f"  {name}: time budget {a.budget:.0f}s reached, remaining settings skipped")
+                    break
                 out, secs = run_plugin(plug, fa, ctx, params)
                 r = _evaluate(out, "s", choice_split, fallback)
                 print(f"  {name} {params}: Val-A {r.score:.4f} (R {r.recall:.4f}) {secs:.0f}s", flush=True)
@@ -168,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Elapsed {time.perf_counter() - start:.0f}s")
         return 0
 
+    clear_caches(plugins)
     del ctx
     pop_full = np.bincount(ds.train.items, minlength=cat.n_items).astype(np.float32)
     tctx = build_ctx(ds.test, ds.train, cat, ds.collab.vectors)
