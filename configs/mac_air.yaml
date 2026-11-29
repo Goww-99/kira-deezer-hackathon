@@ -1,0 +1,30 @@
+# MacBook Air (Apple Silicon, 16 GB). Branch Kartikeya_2: "Plan B" level 5 + level 6 ensemble.
+# Only differences from base.yaml are listed. Memory fallbacks: AIR_RUN.md section 4.
+data:
+  duckdb_memory_limit: 6GB
+validation:
+  n_val: 10000                 # same seed as the M4 Pro preset -> same validation playlists
+candidates:
+  n_cand: 200
+  cooc_b: 3.0                  # tune 1 on the M4 Pro: +0.0045 Val-B
+  ease_top: 15000              # EASE inversion is the RAM peak (15k -> ~2.7 GB)
+  svd_top: 150000
+tuning:
+  level5_params:               # tune --level 5: recall focus (Recall is worth ~2x NDCG in the harmonic mean now)
+    ranking.lgbm_truncation_level: [100, 200]
+    ranking.catboost_loss: [QuerySoftMax, PairLogit]
+    ranking.catboost_metric: ["RecallAt:top=50"]
+ranking:
+  max_neg: 100
+  lgbm_objective: lambdarank   # tune 5 on the M4 Pro: rank_xendcg stalls LightGBM at iteration 1 on level-5 rows
+  fixed_choice: {title_only: blend}   # level 5 + SASRec, Air level 5, tune 5: blend best on title_only in Val-B
+  per_scenario: true           # tune 3: keeps title_only at the blend level
+  catboost_depth: 6
+  catboost_iterations: 1000
+plus:
+  generators: [pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd]
+  ranker_playlists: 15000      # half of the M4 Pro (RAM / time)
+  chunk_playlists: 2500
+  use_catboost: true
+sequence:
+  device: mps

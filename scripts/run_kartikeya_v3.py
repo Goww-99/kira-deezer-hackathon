@@ -23,7 +23,7 @@ def with_prefix_replay(source: bytes) -> bytes:
             "    from scripts.check_prefix_replay import replay_test, validate_on_v3\n"
             "    replay_count, final = validate_on_v3(dataset, split, choice_split, val_b, base, fallback)\n"
         ),
-        '    out = Path(settings.output.submissions_dir)': (
+        "    out = Path(settings.output.submissions_dir)": (
             "    preds = replay_test(dataset, preds, replay_count)\n"
         ),
     }
@@ -43,7 +43,9 @@ def main() -> int:
         type=Path,
         default=Path("outputs/exports/ranks_mac_m4pro_final_20261129-065949.parquet"),
     )
-    parser.add_argument("--prefix-replay", action="store_true", help="compare v3 with Trisha's no-training add-on")
+    parser.add_argument(
+        "--prefix-replay", action="store_true", help="compare v3 with Trisha's no-training add-on"
+    )
     args = parser.parse_args()
     deadline = monotonic() + 55 * 60
     repo = Path(__file__).resolve().parents[1]
@@ -54,7 +56,9 @@ def main() -> int:
     if not export.is_file():
         parser.error(f"FINAL B export missing: {export}")
     manifest = settings.cache_dir / cache.DATASET_DIR / cache.MANIFEST
-    if not manifest.is_file() or cache.load_json(manifest).get("fingerprint") != dataset_fingerprint(settings):
+    if not manifest.is_file() or cache.load_json(manifest).get("fingerprint") != dataset_fingerprint(
+        settings
+    ):
         parser.error("matching FINAL B dataset cache missing")
     if not (settings.cache_dir / cache.SPLIT_DIR / cache.MANIFEST).is_file():
         parser.error("frozen validation split missing")
@@ -67,13 +71,21 @@ def main() -> int:
         if args.prefix_replay:
             source = with_prefix_replay(source)
         command = [
-            sys.executable, "-u", "-",
-            "--config", str(config),
-            "--input", str(export),
-            "--sources", "album,album_last2,album_last3",
-            "--fixed", "album=3,12,5",
-            "--beat", "0.2001",
-            "--set", overrides[0],
+            sys.executable,
+            "-u",
+            "-",
+            "--config",
+            str(config),
+            "--input",
+            str(export),
+            "--sources",
+            "album,album_last2,album_last3",
+            "--fixed",
+            "album=3,12,5",
+            "--beat",
+            "0.2001",
+            "--set",
+            overrides[0],
         ]
         print("Running Kartikeya v3. Compare its Val-B score with 0.2001 and the 0.205 target.", flush=True)
         return subprocess.run(

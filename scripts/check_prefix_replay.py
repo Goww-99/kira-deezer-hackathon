@@ -12,8 +12,7 @@ import pandas as pd
 from deezer_apc.candidates.blend import top_items
 from deezer_apc.data import cache
 from deezer_apc.domain.types import BLEND, ITEM, N_RECOMMENDATIONS, PLAYLIST_ID
-from deezer_apc.evaluation.metrics import evaluate_predictions
-from deezer_apc.evaluation.metrics import ScoreReport
+from deezer_apc.evaluation.metrics import ScoreReport, evaluate_predictions
 from deezer_apc.submission.writer import fill_predictions
 
 
@@ -96,7 +95,9 @@ def replay_test(dataset, predictions, count: int) -> np.ndarray:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cache_root", type=Path, help="profile cache containing dataset, validation and level2")
+    parser.add_argument(
+        "cache_root", type=Path, help="profile cache containing dataset, validation and level2"
+    )
     args = parser.parse_args()
     root = args.cache_root
     cached = cache.load_split(root / "validation")
@@ -122,7 +123,9 @@ def main() -> int:
         base.append(fill_predictions(top, queries, fallback))
 
     reference = evaluate_predictions(base[1], b)
-    print(f"Split {manifest['split_id']} | title_10 baseline {reference.score:.5f} | {len(b)} Val-B", flush=True)
+    print(
+        f"Split {manifest['split_id']} | title_10 baseline {reference.score:.5f} | {len(b)} Val-B", flush=True
+    )
     for length in (10, 7, 5):
         votes = collect_votes(train, [a.queries, b.queries], length, held_out)
         count = choose_count(base[0], votes, a)
