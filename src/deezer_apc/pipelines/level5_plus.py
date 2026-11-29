@@ -57,6 +57,7 @@ from deezer_apc.evaluation.reports import (
     log_experiment,
     previous_best,
 )
+from deezer_apc.features.late_features import LATE_COLUMNS, LateFeatures
 from deezer_apc.features.pair_features import add_pair_features
 from deezer_apc.features.ranker_features import add_features, feature_columns
 from deezer_apc.logging_utils import get_logger, timed
@@ -140,6 +141,28 @@ def run_level5(settings: Settings) -> Level5Result:
             sasrec.add(art.val_frame, frozen.split.queries)
             sasrec.add(art.train_rows, ranker_split.queries)
         features = [*features, *SASREC_COLUMNS]
+    if settings.plus.late_features:
+        with timed(log, "late features on the saved frames (context without validation + ranker split)"):
+            late = late_features(
+                settings, dataset, _fit_playlists(settings, dataset, [frozen.split, ranker_split])
+            )
+            late.add(art.val_frame, frozen.split.queries)
+            late.add(art.train_rows, ranker_split.queries)
+            del late
+            gc.collect()
+        features = [*features, *LATE_COLUMNS]
+    test_frame = None
+    if (
+        settings.plus.late_features
+    ):  # test columns BEFORE training: a failure costs minutes, not the whole run
+        with timed(log, "late features on the test frame (full training context)"):
+            test_frame = cache.load_frame(level5_dir(settings) / "test_frame.parquet")
+            if sasrec is not None:
+                sasrec.add(test_frame, dataset.test)
+            late_features(settings, dataset, _test_fit_playlists(settings, dataset)).add(
+                test_frame, dataset.test
+            )
+            gc.collect()
     holdout = val_a_halves(frozen.split, settings.seed)[1]
     stop = stop_rows(settings, art.val_frame)
     train_rows = ranker_rows(settings, art.train_rows)
@@ -177,9 +200,10 @@ def run_level5(settings: Settings) -> Level5Result:
     del art.val_frame, art.train_rows
     gc.collect()
     with timed(log, "test: prediction + submission"):
-        test_frame = cache.load_frame(level5_dir(settings) / "test_frame.parquet")
-        if sasrec is not None:
-            sasrec.add(test_frame, dataset.test)
+        if test_frame is None:  # without late features: load + SASRec columns here, as before
+            test_frame = cache.load_frame(level5_dir(settings) / "test_frame.parquet")
+            if sasrec is not None:
+                sasrec.add(test_frame, dataset.test)
         rc.score(test_frame, models, features)
         column = rc.apply_choice(test_frame, chosen, choice)
         check = write_ranked(settings, test_frame, column, dataset, art.pop_full, LEVEL)
@@ -312,7 +336,8 @@ def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split:
     plus = {
         k: v
         for k, v in s["plus"].items()
-        if k not in ("use_catboost", "tag", "sasrec_features") and not (k == "hard_neg" and v == 0)
+        if k not in ("use_catboost", "tag", "sasrec_features", "late_features")
+        and not (k == "hard_neg" and v == 0)
     }
     return {
         "format": ARTIFACTS_FORMAT,
@@ -465,12 +490,28 @@ def _ranker_rows(settings, dataset, split: ValidationSplit, ctx, gens, names, we
     return pd.concat(parts, ignore_index=True)
 
 
+def _test_fit_playlists(settings: Settings, dataset: Dataset) -> Playlists:
+    """Playlists the test-time models are fitted on: all training playlists (+ test seeds if transductive)."""
+    if not settings.plus.transductive:
+        return dataset.train
+    seeds = dataset.test.select(dataset.test.lengths >= settings.data.min_playlist_tracks)
+    return concat_playlists([dataset.train, seeds])
+
+
+def late_features(settings: Settings, dataset: Dataset, fit: Playlists) -> LateFeatures:
+    """:class:`LateFeatures` fitted on ``fit`` (same weighting as the co-occurrence generator)."""
+    c = settings.candidates
+    return LateFeatures(
+        fit,
+        dataset.catalog.n_items,
+        dataset.catalog.artist,
+        dataset.catalog.album,
+        (c.cooc_a, c.cooc_b, c.cooc_c, c.knn_max_rows),
+    )
+
+
 def _test_frame(settings, dataset, names, weights) -> tuple[Context, pd.DataFrame]:
-    fit_on = dataset.train
-    if settings.plus.transductive:
-        seeds = dataset.test.select(dataset.test.lengths >= settings.data.min_playlist_tracks)
-        fit_on = concat_playlists([dataset.train, seeds])
-    ctx = Context(fit_on, dataset.catalog.n_items)
+    ctx = Context(_test_fit_playlists(settings, dataset), dataset.catalog.n_items)
     gens = make_generators(names, ctx, settings.candidates, resources_of(dataset))
     pool = build_candidates(gens, dataset.test, settings.candidates)
     frame = apply_blend(add_zscores(pool.frame, names), weights)

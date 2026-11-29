@@ -89,6 +89,7 @@ plus:                          # level 5 ("level 3+"): run --level 5
   sasrec_features: false       # add SASRec scores (s_sasrec, c_sasrec) to the saved level-5 frames
   tag: ""                      # saves to level5<tag>/ (e.g. _final) so variants do not overwrite each other
   hard_neg: 0                  # extra high-blend negatives saved per ranker playlist (flagged; see use_hard_neg)
+  late_features: false         # add related-artist / rank / transition features to the saved frames (no rebuild)
 
 ranking:                       # level 3: trained on Val-A, early-stopped on a slice of Val-A, measured on Val-B
   max_neg: 150                 # random negatives per playlist for ranker training (all positives kept)
@@ -147,6 +148,8 @@ output:
   champion_margin: 0.001       # a run is a NEW BEST only if it beats the previous best Val-B by this
   export_top: 300              # level 5 exports its best 300 tracks per playlist (outputs/exports/) for `blend`
   blend_grid: [0.0, 0.25, 0.5, 0.75, 1.0]   # `blend`: weights tried per input file
+  blend_scenario_margin: 0.002 # a scenario gets its own weights only if they beat the global ones by this
+  blend_scenario_min_n: 800    # ... and only with this many Val-A choice playlists (small scenarios = noise)
   dir: outputs
   submissions_dir: outputs/submissions
   experiments_csv: outputs/experiments.csv

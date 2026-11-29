@@ -157,6 +157,7 @@ class PlusSettings:
     sasrec_features: bool = False
     tag: str = ""
     hard_neg: int = 0
+    late_features: bool = False
 
 
 @dataclass(frozen=True)
@@ -259,6 +260,8 @@ class OutputSettings:
     champion_margin: float = 0.001
     export_top: int = 300
     blend_grid: list[float] = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75, 1.0])
+    blend_scenario_margin: float = 0.002
+    blend_scenario_min_n: int = 800
 
 
 @dataclass(frozen=True)

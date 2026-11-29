@@ -10,6 +10,11 @@ mean rank; a track a file does not list counts as rank ``export_top``. Weights c
 ``output.blend_grid`` per file (the all-on-one-file corners included, so the blend can always fall back to
 the best single file), chosen on the Val-A choice half; the result is measured on Val-B and written as
 ``submission_7`` with a VERDICT against the inputs' own Val-B scores and this machine's best earlier run.
+
+Per scenario: after the global weights, each scenario may get its own weights (best on that scenario's Val-A
+choice playlists), but only when they beat the global weights there by ``output.blend_scenario_margin``
+and the scenario has at least ``output.blend_scenario_min_n`` choice playlists (the max over many weight
+combinations on a few hundred playlists clears a small margin by chance; in practice only title_10 qualifies).
 """
 
 from __future__ import annotations
@@ -138,9 +143,12 @@ def run_blend(settings: Settings, paths: list[str]) -> BlendResult:
     common = set.intersection(*(s.choice_ids for s in sources))
     if not common:
         raise ValueError("blend: the files share no Val-A choice playlists (different splits or seeds?)")
-    weights = _choose(settings, val, [s.name for s in sources], split, common, fallback)
-    val["blend_score"] = _score(val, weights)
+    weights, by_scenario = _choose(settings, val, [s.name for s in sources], split, common, fallback)
+    val["blend_global"] = _score(val, weights)
+    val_scen = _scenario_of(val, split.queries)
+    val["blend_score"] = _score_by_scenario(val, weights, by_scenario, val_scen)
     reports = {s.name: s.report for s in sources}
+    reports["blend (global weights)"] = _evaluate(val, "blend_global", val_b, fallback)
     reports["blend"] = _evaluate(val, "blend_score", val_b, fallback)
     previous = previous_best(
         settings.output.experiments_csv, settings.profile, frozen.split_id, (5, 6, LEVEL)
@@ -164,7 +172,7 @@ def run_blend(settings: Settings, paths: list[str]) -> BlendResult:
         notes=f"weights={weights}; " + "; ".join(f"{s.name}={s.report.score:.4f}" for s in sources),
     )
     test = _merge([s.test for s in sources], [s.name for s in sources], missing)
-    test["blend_score"] = _score(test, weights)
+    test["blend_score"] = _score_by_scenario(test, weights, by_scenario, _scenario_of(test, dataset.test))
     pop_full = np.bincount(dataset.train.items, minlength=dataset.catalog.n_items)
     top = top_items(test, "blend_score", dataset.test.ids, N_RECOMMENDATIONS)
     preds = fill_predictions(top, dataset.test, fill_order(pop_full, dataset.catalog))
@@ -184,6 +192,8 @@ def run_blend(settings: Settings, paths: list[str]) -> BlendResult:
                 for s in sources
             ),
             f"weights (chosen on {len(common):,} Val-A choice playlists): {weights}",
+            "per-scenario weights (margin "
+            f"{settings.output.blend_scenario_margin}): {by_scenario or 'none, global weights everywhere'}",
             f"Val-B comparison (score per scenario):\n{compare_reports(reports)}",
             format_report(reports["blend"], "Blend on Val-B"),
             f"submission: {check.path} | {check.rows:,} rows | {check.evaluated_playlists:,} evaluated + "
@@ -256,17 +266,52 @@ def _evaluate(frame: pd.DataFrame, column: str, split: ValidationSplit, fallback
     return evaluate_predictions(fill_predictions(top, split.queries, fallback), split)
 
 
-def _choose(settings: Settings, val, names, split, common, fallback) -> dict[str, float]:
+def _choose(settings: Settings, val, names, split, common, fallback) -> tuple[dict, dict]:
+    """``(global weights, {scenario: weights})`` chosen on the Val-A choice playlists (module docstring)."""
     choice_split = split.select(pd.Index(split.queries.ids.astype(str)).isin(common))
     rows = val[val[PLAYLIST_ID].astype(str).isin(common).to_numpy()].copy()
-    best, best_score = None, -1.0
+    tried = []
     for combo in itertools.product(settings.output.blend_grid, repeat=len(names)):
         if not any(combo):
             continue
         weights = dict(zip(names, combo, strict=True))
         rows["s"] = _score(rows, weights)
-        score = _evaluate(rows, "s", choice_split, fallback).score
-        if score > best_score + 1e-9:
-            best, best_score = weights, score
-    log.info("blend weights %s (%.4f on %d Val-A choice playlists)", best, best_score, len(common))
-    return best
+        tried.append((weights, _evaluate(rows, "s", choice_split, fallback)))
+    best, best_report = max(tried, key=lambda wr: wr[1].score)
+    log.info("blend weights %s (%.4f on %d Val-A choice playlists)", best, best_report.score, len(common))
+    by_scenario = {}
+    base = best_report.per_scenario["score"]
+    sizes = best_report.per_scenario["playlists"]
+    for scen in base.index:
+        weights, report = max(tried, key=lambda wr: wr[1].per_scenario["score"].get(scen, -1.0))
+        gain = report.per_scenario["score"][scen] - base[scen]
+        n = int(sizes[scen])
+        big = n >= settings.output.blend_scenario_min_n
+        if weights != best and gain > settings.output.blend_scenario_margin and big:
+            by_scenario[str(scen)] = weights
+        log.info(
+            "  %s (%d choice playlists): best own weights %s, %+.4f vs global -> %s",
+            scen,
+            n,
+            weights,
+            gain,
+            "own" if str(scen) in by_scenario else "global",
+        )
+    return best, by_scenario
+
+
+def _scenario_of(frame: pd.DataFrame, queries) -> np.ndarray:
+    """Scenario string of every row (from the playlists' scenarios)."""
+    ids = pd.Index(np.asarray(queries.ids).astype(str))
+    scen = np.array([str(s) for s in queries.scenarios], dtype=object)
+    return scen[ids.get_indexer(frame[PLAYLIST_ID].astype(str).to_numpy())]
+
+
+def _score_by_scenario(frame: pd.DataFrame, weights: dict, by_scenario: dict, scen: np.ndarray) -> np.ndarray:
+    """Global-weight scores, replaced by the scenario's own weights where it has some."""
+    out = _score(frame, weights)
+    for name, own in by_scenario.items():
+        rows = scen == name
+        if rows.any():
+            out[rows] = _score(frame.loc[rows], own)
+    return out

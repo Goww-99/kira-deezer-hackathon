@@ -285,6 +285,9 @@ def test_level5_reuses_artifacts_and_tune5(synthetic_config) -> None:
     assert (
         folder.parent / "level5_final" / "val_frame.parquet"
     ).exists() and "svd" in tagged.candidate_recall.columns
+    late = run_level5(load_settings(synthetic_config, [*base, "plus.late_features=true"]))
+    assert (folder / "val_frame.parquet").stat().st_mtime_ns == stamp  # late features: saved frames reused
+    assert "VERDICT" in late.text and set(late.reports)
     hard = [*base, "plus.tag=_hard", "plus.hard_neg=5"]
     run_level5(load_settings(synthetic_config, hard))
     hard_dir = folder.parent / "level5_hard"
@@ -388,12 +391,61 @@ def test_blend_two_exports(synthetic_config) -> None:
     paths = [sorted(folder.glob(f"ranks_synthetic{tag}_2*.parquet"))[-1] for tag in ("", "_b")]
     assert all(p.exists() for p in paths) and paths[0] != paths[1]
     result = run_blend(load_settings(synthetic_config, base), [str(p) for p in paths])
-    names = [k for k in result.reports if k != "blend"]
+    names = [k for k in result.reports if not k.startswith("blend")]
     assert len(names) == 2 and "blend" in result.reports
     recomputed = sorted(result.reports[n].score for n in names)
     expected = sorted([first.reports[first.chosen].score, second.reports[second.chosen].score])
     assert recomputed == pytest.approx(expected, abs=1e-9)  # export keeps each model's own Val-B
     assert sum(result.weights.values()) > 0 and "VERDICT" in result.verdict
     assert result.submission.rows == 50 * 36
+    strict = run_blend(
+        load_settings(synthetic_config, [*base, "output.blend_scenario_margin=10"]), [str(p) for p in paths]
+    )
+    assert strict.reports["blend"].score == pytest.approx(strict.reports["blend (global weights)"].score)
+    loose = run_blend(
+        load_settings(
+            synthetic_config, [*base, "output.blend_scenario_margin=-1", "output.blend_scenario_min_n=0"]
+        ),
+        [str(p) for p in paths],
+    )
+    assert "per-scenario weights" in loose.text
+    guarded = run_blend(
+        load_settings(
+            synthetic_config, [*base, "output.blend_scenario_margin=-1", "output.blend_scenario_min_n=100000"]
+        ),
+        [str(p) for p in paths],
+    )
+    assert guarded.reports["blend"].score == pytest.approx(guarded.reports["blend (global weights)"].score)
     with pytest.raises(ValueError, match="at least two"):
         run_blend(load_settings(synthetic_config, base), [str(paths[0])])
+
+
+def test_level5_late_features_fail_before_training(synthetic_config, monkeypatch) -> None:
+    from deezer_apc.features.late_features import LateFeatures
+    from deezer_apc.pipelines import ranker_common
+    from deezer_apc.pipelines.level5_plus import run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "plus.tag=_fail",
+    ]
+    run_level5(load_settings(synthetic_config, base))  # build the frames
+    trained = []
+    monkeypatch.setattr(ranker_common, "train_models", lambda *a, **k: trained.append(1))
+    calls = {"n": 0}
+    real_add = LateFeatures.add
+
+    def add(self, frame, queries):
+        calls["n"] += 1
+        if calls["n"] == 3:  # the test frame (after val + train rows)
+            raise RuntimeError("late features broke on the test frame")
+        real_add(self, frame, queries)
+
+    monkeypatch.setattr(LateFeatures, "add", add)
+    with pytest.raises(RuntimeError, match="test frame"):
+        run_level5(load_settings(synthetic_config, [*base, "plus.late_features=true"]))
+    assert trained == []  # failed before any ranker was trained
