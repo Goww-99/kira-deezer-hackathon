@@ -155,6 +155,7 @@ class PlusSettings:
     pair_max_rows: int = 50_000
     use_catboost: bool = False
     tag: str = ""
+    hard_neg: int = 0
     sasrec_features: bool = False
 
 
@@ -220,6 +221,7 @@ class RankingSettings:
     catboost_bag: int = 1
     zoo: list[dict] = field(default_factory=list)
     fixed_choice: dict[str, str] = field(default_factory=dict)
+    use_hard_neg: bool = False
     per_scenario: bool = False
 
 

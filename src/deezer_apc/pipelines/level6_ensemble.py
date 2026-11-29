@@ -25,7 +25,7 @@ from deezer_apc.config import Settings
 from deezer_apc.data import cache
 from deezer_apc.data.loader import load_dataset
 from deezer_apc.domain.grouping import within_group_rank
-from deezer_apc.domain.types import ITEM, N_RECOMMENDATIONS, PART, PLAYLIST_ID, ValidationSplit
+from deezer_apc.domain.types import ITEM, N_RECOMMENDATIONS, PLAYLIST_ID, ValidationSplit
 from deezer_apc.evaluation.metrics import ScoreReport, evaluate_predictions
 from deezer_apc.evaluation.reports import compare_reports, format_report, log_experiment
 from deezer_apc.features.ranker_features import add_features
@@ -45,9 +45,10 @@ from deezer_apc.pipelines.level5_plus import (
     level5_dir,
     load_artifacts,
     plus_ranking,
+    ranker_rows,
+    stop_rows,
     val_a_halves,
 )
-from deezer_apc.ranking.sampling import sample_training_rows
 from deezer_apc.submission.writer import SubmissionCheck, fill_predictions, write_submission
 
 log = get_logger(__name__)
@@ -204,10 +205,8 @@ def _level5_source(settings: Settings, dataset, frozen: FrozenSplit, tag: str) -
             f"ensemble: no level-5 feature frames in {level5_dir(s)} (run --level 5 first)"
         )
     split = frozen.split
-    stop = sample_training_rows(
-        art.val_frame[(art.val_frame[PART] == "A").to_numpy()], s.ranking.max_neg, s.seed + 1
-    )
-    models = rc.train_models(s, art.train_rows, stop, art.features)
+    stop = stop_rows(s, art.val_frame)
+    models = rc.train_models(s, ranker_rows(s, art.train_rows), stop, art.features)
     holdout = val_a_halves(split, s.seed)[1]
     fallback = fill_order(art.pop_val, dataset.catalog)
     reports, choice = rc.assess(s, art.val_frame, split, holdout, models, art.features, fallback)

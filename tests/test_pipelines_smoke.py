@@ -420,3 +420,30 @@ def test_blend_two_exports(synthetic_config) -> None:
     assert result.submission.rows == 50 * 36
     with pytest.raises(ValueError, match="at least two"):
         run_blend(load_settings(synthetic_config, base), [str(paths[0])])
+
+
+def test_level5_sasrec_generator_and_hard_negatives(synthetic_config) -> None:
+    pytest.importorskip("torch")
+    from deezer_apc.pipelines.level5_plus import run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+        "sequence.epochs=1",
+        "sequence.dim=16",
+        "sequence.min_count=2",
+        "plus.tag=_seq",
+        "plus.generators=[pop, title, cooc, rp3, seq]",
+        "plus.sasrec_features=true",
+        "plus.hard_neg=5",
+    ]
+    result = run_level5(load_settings(synthetic_config, base))
+    folder = load_settings(synthetic_config, base).cache_dir / "level5_seq"
+    assert "seq" in result.candidate_recall.columns  # SASRec proposes candidates
+    assert len(list(folder.glob("sasrec_plus_*.pt"))) == 1  # one model: generator + features
+    stamp = (folder / "train_rows.parquet").stat().st_mtime_ns
+    hard = run_level5(load_settings(synthetic_config, [*base, "ranking.use_hard_neg=true"]))
+    assert (folder / "train_rows.parquet").stat().st_mtime_ns == stamp and "VERDICT" in hard.text

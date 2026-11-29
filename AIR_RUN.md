@@ -136,6 +136,33 @@ caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml \
 - **Report** as `run_reports/2026-11-29_final_mac_air.md`: the full command used, the Val-B table, NDCG / Recall of
   the chosen model, the verdict line, time and peak memory.
 
+### REBUILD (after the FINAL): SASRec as a candidate source + hard negatives (~2.5–3.5 h)
+
+A new level-5 build in its own folder (`plus.tag=_seq`; the `_r25k` frames, submission and export stay).
+New: the generator `seq` adds SASRec's top tracks to every candidate pool (more of the hidden tracks get a
+chance; the same SASRec model also feeds the `s_sasrec` / `c_sasrec` features), and 50 hard negatives per
+ranker playlist are saved (flagged). Copy the FINAL's SASRec model first so it is reused, not retrained (~1 h
+saved; same split and settings, so the file matches):
+
+```bash
+git pull
+mkdir -p data/cache/mac_air/level5_seq && cp data/cache/mac_air/level5_r25k/sasrec_plus_*.pt data/cache/mac_air/level5_seq/
+caffeinate -i python -m deezer_apc run --level 5 --config configs/mac_air.yaml \
+  --set plus.tag=_seq --set plus.ranker_playlists=25000 --set plus.ranker_seed=8 \
+  --set "plus.generators=[pop, title, title_enc, cooc, item_knn, user_knn, ease, emb, audio, artist, rp3, svd, seq]" \
+  --set plus.hard_neg=50 --set plus.sasrec_features=true --set sequence.epochs=10 \
+  --set ranking.lgbm_bag=3 --set ranking.catboost_bag=2 \
+  --set "ranking.zoo=[<same list as the FINAL>]"
+```
+
+- **Check:** a `seq` column in the candidate recall table and POOL higher than round 2's in most scenarios;
+  `SASRec epoch` lines only if the model was not reused; the VERDICT line; the `rank export (for blend)` path.
+- **Then, if it finishes before ~09:00:** the same command plus `--set ranking.use_hard_neg=true` (~1 h, no
+  rebuild: trains on the hard negatives too; VERDICT decides).
+- **Report** as `run_reports/2026-11-29_rebuild_seq_mac_air.md` (and `..._hardneg_...` for the second run):
+  command, candidate recall table, Val-B table, NDCG / Recall, VERDICT, export path, time, peak memory.
+- If memory gets tight: stop, add `--set plus.chunk_playlists=1500`, restart.
+
 ### MORNING — send the final ranking to the MacBook Pro (1 min)
 
 Every level-5 run now also writes `outputs/exports/ranks_mac_air<tag>_<time>.parquet` (path printed as

@@ -31,7 +31,7 @@ from deezer_apc.candidates.registry import make_generators
 from deezer_apc.config import CandidateSettings, ConfigError, Settings, with_overrides
 from deezer_apc.data import cache
 from deezer_apc.data.loader import load_dataset
-from deezer_apc.domain.types import PART, ValidationSplit
+from deezer_apc.domain.types import ValidationSplit
 from deezer_apc.evaluation.metrics import ScoreReport, recall_at_k
 from deezer_apc.evaluation.reports import compare_reports, log_experiment
 from deezer_apc.logging_utils import get_logger, timed
@@ -230,9 +230,10 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
         get_ranker_split,
         load_artifacts,
         plus_ranking,
+        ranker_rows,
+        stop_rows,
         val_a_halves,
     )
-    from deezer_apc.ranking.sampling import sample_training_rows
 
     # tune variants stay comparable and fast: no zoo, one CatBoost model (the final run adds them)
     settings = replace(settings, ranking=replace(settings.ranking, zoo=[], catboost_bag=1))
@@ -263,9 +264,7 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
         # same choice half as run --level 5 (the blend was tuned on the other half); max_neg is fixed at
         # level 5, so the early-stopping rows are the same for every variant: sample them once
         holdout_a = val_a_halves(split, settings.seed)[1]
-        stop_a = sample_training_rows(
-            frame[(frame[PART] == "A").to_numpy()], settings.ranking.max_neg, settings.seed + 1
-        )
+        stop_a = stop_rows(settings, frame)
     fallback = fill_order(pop_val, dataset.catalog)
     cats: dict[tuple, object] = {}
     reports: dict[str, ScoreReport] = {}
@@ -276,7 +275,7 @@ def run_ranker_tuning(settings: Settings, level: int) -> TuningResult:
         variant = with_overrides(settings, overrides)
         if level == 5:
             variant = plus_ranking(variant)
-            train, stop, holdout = art.train_rows, stop_a, holdout_a
+            train, stop, holdout = ranker_rows(variant, art.train_rows), stop_a, holdout_a
         else:
             train, stop, holdout = holdout_rows(variant, frame, split)
         r = variant.ranking

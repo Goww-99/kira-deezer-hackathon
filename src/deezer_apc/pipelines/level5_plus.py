@@ -66,7 +66,7 @@ from deezer_apc.pipelines.blend_level import resources_of
 from deezer_apc.pipelines.common import FrozenSplit, fill_order, format_split_table, get_split
 from deezer_apc.pipelines.level3_ranker import write_ranked
 from deezer_apc.ranking import lgbm
-from deezer_apc.ranking.sampling import sample_training_rows
+from deezer_apc.ranking.sampling import HARD_NEG, sample_training_rows, without_hard_negatives
 from deezer_apc.submission.writer import SubmissionCheck
 from deezer_apc.validation.split import build_split, train_fingerprint
 
@@ -141,11 +141,14 @@ def run_level5(settings: Settings) -> Level5Result:
             sasrec.add(art.train_rows, ranker_split.queries)
         features = [*features, *SASREC_COLUMNS]
     holdout = val_a_halves(frozen.split, settings.seed)[1]
-    stop = sample_training_rows(
-        art.val_frame[(art.val_frame[PART] == "A").to_numpy()], settings.ranking.max_neg, settings.seed + 1
-    )
+    stop = stop_rows(settings, art.val_frame)
+    train_rows = ranker_rows(settings, art.train_rows)
+    if settings.ranking.use_hard_neg and HARD_NEG not in art.train_rows:
+        log.warning(
+            "ranking.use_hard_neg: these frames have no hard negatives (build with plus.hard_neg > 0)"
+        )
     with timed(log, "train rankers"):
-        models = rc.train_models(settings, art.train_rows, stop, features)
+        models = rc.train_models(settings, train_rows, stop, features)
     fallback = fill_order(art.pop_val, dataset.catalog)
     reports, choice, b_rows = rc.assess_rows(
         settings, art.val_frame, frozen.split, holdout, models, features, fallback
@@ -212,6 +215,20 @@ def run_level5(settings: Settings) -> Level5Result:
         ]
     )
     return Level5Result(reports, chosen, importance, recall, check, frozen.split_id, text)
+
+
+def ranker_rows(settings: Settings, train_rows: pd.DataFrame) -> pd.DataFrame:
+    """Training rows for this run: the flagged hard negatives only with ``ranking.use_hard_neg``."""
+    if settings.ranking.use_hard_neg:
+        return train_rows
+    return without_hard_negatives(train_rows)
+
+
+def stop_rows(settings: Settings, val_frame: pd.DataFrame) -> pd.DataFrame:
+    """Early-stopping rows sampled from Val-A, with hard negatives when the training rows have them."""
+    hard = settings.plus.hard_neg if settings.ranking.use_hard_neg else 0
+    a_rows = val_frame[(val_frame[PART] == "A").to_numpy()]
+    return sample_training_rows(a_rows, settings.ranking.max_neg, settings.seed + 1, hard)
 
 
 def level5_dir(settings: Settings):
@@ -292,7 +309,11 @@ def get_ranker_split(settings: Settings, dataset: Dataset, frozen: FrozenSplit) 
 def artifacts_fingerprint(settings: Settings, frozen: FrozenSplit, ranker_split: ValidationSplit) -> dict:
     """What the saved feature frames depend on (ranker settings other than ``max_neg`` are excluded)."""
     s = settings.to_dict()
-    plus = {k: v for k, v in s["plus"].items() if k not in ("use_catboost", "tag", "sasrec_features")}
+    plus = {
+        k: v
+        for k, v in s["plus"].items()
+        if k not in ("use_catboost", "tag", "sasrec_features") and not (k == "hard_neg" and v == 0)
+    }
     return {
         "format": ARTIFACTS_FORMAT,
         "split_id": frozen.split_id,
@@ -349,9 +370,8 @@ def build_artifacts(
         ctx = Context(
             _fit_playlists(settings, dataset, [frozen.split, ranker_split]), dataset.catalog.n_items
         )
-        gens = make_generators(
-            list(settings.plus.generators), ctx, settings.candidates, resources_of(dataset)
-        )
+        resources = generator_resources(settings, dataset, frozen, ranker_split)
+        gens = make_generators(list(settings.plus.generators), ctx, settings.candidates, resources)
         names = [g.name for g in gens]
     with timed(log, "validation pool + blend + features"):
         val_frame, weights, recall = _validation_frame(settings, dataset, frozen.split, ctx, gens, names)
@@ -367,7 +387,7 @@ def build_artifacts(
     del ctx, gens
     gc.collect()
     with timed(log, "test: refit + pool + features"):
-        ctx_full, test_frame = _test_frame(settings, dataset, names, weights)
+        ctx_full, test_frame = _test_frame(settings, dataset, names, weights, resources)
         cache.save_frame(test_frame, folder / "test_frame.parquet")
         cache.save_arrays({"val": pop_val, "full": ctx_full.pop}, folder / "pop.npz")
         del test_frame, ctx_full
@@ -382,6 +402,41 @@ def build_artifacts(
         },
         folder / "artifacts.json",
     )
+
+
+class _SeedLists:
+    """Duck-typed :class:`Playlists` over generator queries (``tracks(i)`` = seeds) for the sequence model."""
+
+    def __init__(self, queries: list) -> None:
+        self.queries = queries
+
+    def __len__(self) -> int:
+        return len(self.queries)
+
+    def tracks(self, i: int) -> np.ndarray:
+        return self.queries[i].seeds
+
+
+def generator_resources(
+    settings: Settings, dataset: Dataset, frozen: FrozenSplit, ranker_split: ValidationSplit
+):
+    """Generator resources; with ``seq`` in ``plus.generators`` also the SASRec top-k function.
+
+    The SASRec model is the one of the SASRec features (trained without validation and ranker-split
+    playlists, saved in the level-5 folder): trained once, reused for the features and the test pool.
+    """
+    resources = resources_of(dataset)
+    if "seq" not in settings.plus.generators:
+        return resources
+    model = SASRecPlus(settings, dataset, frozen, ranker_split).model
+    batch = settings.sequence.infer_batch
+
+    def topk(queries: list, k: int) -> np.ndarray:
+        seeds = _SeedLists(queries)
+        vectors, ok = model.playlist_vectors(seeds, batch)
+        return model.top_tracks(vectors, ok, seeds, k, batch)
+
+    return replace(resources, sequence=topk)
 
 
 def _fit_playlists(settings: Settings, dataset: Dataset, held_out: list[ValidationSplit]) -> Playlists:
@@ -430,7 +485,11 @@ def _ranker_rows(settings, dataset, split: ValidationSplit, ctx, gens, names, we
         )
         frame = apply_blend(add_zscores(pool.frame, names), weights)
         _features(settings, dataset, frame, part.queries, ctx, names)
-        parts.append(sample_training_rows(frame, settings.ranking.max_neg, settings.seed + start))
+        parts.append(
+            sample_training_rows(
+                frame, settings.ranking.max_neg, settings.seed + start, settings.plus.hard_neg
+            )
+        )
         log.info(
             "  ranker split: %s/%s playlists, %s sampled rows so far",
             f"{start + len(part):,}",
@@ -440,13 +499,13 @@ def _ranker_rows(settings, dataset, split: ValidationSplit, ctx, gens, names, we
     return pd.concat(parts, ignore_index=True)
 
 
-def _test_frame(settings, dataset, names, weights) -> tuple[Context, pd.DataFrame]:
+def _test_frame(settings, dataset, names, weights, resources) -> tuple[Context, pd.DataFrame]:
     fit_on = dataset.train
     if settings.plus.transductive:
         seeds = dataset.test.select(dataset.test.lengths >= settings.data.min_playlist_tracks)
         fit_on = concat_playlists([dataset.train, seeds])
     ctx = Context(fit_on, dataset.catalog.n_items)
-    gens = make_generators(names, ctx, settings.candidates, resources_of(dataset))
+    gens = make_generators(names, ctx, settings.candidates, resources)
     pool = build_candidates(gens, dataset.test, settings.candidates)
     frame = apply_blend(add_zscores(pool.frame, names), weights)
     _features(settings, dataset, frame, dataset.test, ctx, names)
