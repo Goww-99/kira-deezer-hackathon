@@ -91,3 +91,54 @@ def test_album_check_runs(synthetic_config, capsys) -> None:
         args += ["--set", o]
     assert mod.main(args) == 0
     assert "val_album_ge3" in capsys.readouterr().out
+
+
+def test_mates_last_seeds_and_fixed(synthetic_config, capsys) -> None:
+    mod = _module()
+    album = np.array([0, 0, 1, 1, 1, 0], np.int32)
+    pop = np.ones(6, np.float32)
+    q = Playlists(
+        ids=np.array(["q"], object),
+        titles_raw=np.array([None], object),
+        titles=np.array([""], object),
+        has_title=np.array([False]),
+        offsets=np.array([0, 3]),
+        items=np.array([0, 1, 2], np.int32),  # order: album 0, album 0, album 1 (last)
+        n_raw_tracks=np.array([3], np.int32),
+        scenarios=np.array(["first5"], object),
+    )
+    ids = np.array(["q"], object)
+    every = mod.mates(q, ids, {}, mod.Groups(album, pop), pop, cap=10)
+    last1 = mod.mates(q, ids, {}, mod.Groups(album, pop), pop, cap=10, last=1)
+    assert dict(zip(every[ITEM], every["c"], strict=True)) == {5: 2, 3: 1, 4: 1}
+    assert sorted(last1[ITEM].tolist()) == [3, 4]  # only the last seed's album counts
+    unordered = Playlists(**{**q.__dict__, "scenarios": np.array(["title_25rand"], object)})
+    assert len(mod.mates(unordered, ids, {}, mod.Groups(album, pop), pop, cap=10, last=1)) == 0
+
+    from deezer_apc.pipelines.level5_plus import run_level5
+
+    base = [
+        "plus.ranker_playlists=120",
+        "plus.chunk_playlists=60",
+        "tuning.rounds=1",
+        "tuning.grid=[0.0, 1.0]",
+        "ranking.lgbm_n_estimators=40",
+    ]
+    run_level5(load_settings(synthetic_config, base))
+    folder = Path(load_settings(synthetic_config, base).output.dir) / "exports"
+    path = sorted(folder.glob("ranks_synthetic_2*.parquet"))[-1]
+    args = [
+        "--config",
+        str(synthetic_config),
+        "--input",
+        str(path),
+        "--sources",
+        "album,album_last2",
+        "--fixed",
+        "album=1,3,5",
+    ]
+    for o in [*base, "output.champion_margin=-1.0"]:
+        args += ["--set", o]
+    assert mod.main(args) == 0
+    text = capsys.readouterr().out
+    assert "album_last2 protect<300" in text and "VERDICT" in text
