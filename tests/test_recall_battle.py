@@ -61,3 +61,15 @@ def test_battle_end_to_end(synthetic_config, capsys, monkeypatch) -> None:
     assert recall_battle.main(args) == 0
     text = capsys.readouterr().out
     assert "LEADERBOARD" in text and "broken: CRASHED" in text and "VERDICT" in text
+
+
+def test_clear_caches_empties_plugin_caches() -> None:
+    plugins = load_plugins()
+    ctx, frame = toy()
+    for plug in plugins:
+        plug.apply(frame.copy(), ctx, dict(plug.GRID[0]))
+    recall_battle.clear_caches(plugins)
+    for plug in plugins:
+        for name, value in vars(plug).items():
+            if name.startswith("_") and "CACHE" in name and isinstance(value, dict):
+                assert not value, f"{plug.NAME}.{name} not cleared"
