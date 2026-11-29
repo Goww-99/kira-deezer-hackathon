@@ -41,6 +41,12 @@ def test_mates_and_inject() -> None:
     order = out.sort_values("s", ascending=False)[ITEM].tolist()
     assert order == [10, 3, 11, 12]
     assert len(mod.inject(base, cands, mod.NONE)) == 3
+    # promotion: candidate 12 is also an export row -> it moves up, never appears twice
+    idx = pd.Index(["q"])
+    keyed = mod.add_key(base, idx)
+    promo = mod.add_key(pd.DataFrame({PLAYLIST_ID: ["q"], ITEM: [12], "c": [3], "j": [0]}), idx)
+    out = mod.inject(keyed, promo, (1, 1, 0)).sort_values("s", ascending=False)
+    assert out[ITEM].tolist() == [12, 10, 11]
 
 
 def test_inject_end_to_end(synthetic_config, capsys) -> None:
